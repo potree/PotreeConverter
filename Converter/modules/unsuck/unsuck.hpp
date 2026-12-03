@@ -17,6 +17,9 @@
 #include <cstring>
 #include <print>
 
+#include "cpu.h"
+#include "memory.h"
+
 using std::cout;
 using std::endl;
 using std::to_string;
@@ -49,13 +52,7 @@ using u16 = uint16_t;
 using i8  =   int8_t;
 using u8  =  uint8_t;
 
-
-#if defined(__linux__)
-constexpr auto fseek_64_all_platforms = fseeko64;
-#elif defined(WIN32)
-constexpr auto fseek_64_all_platforms = _fseeki64;
-#endif
-
+constexpr auto fseek_64_all_platforms = fseeko;
 
 struct MemoryData {
 	size_t virtual_total = 0;
@@ -624,4 +621,3 @@ inline string rightPad(string in, int64_t length, const char character = ' ') {
 
 #define GENERATE_ERROR_MESSAGE cout << "ERROR(" << __FILE__ << ":" << __LINE__ << "): "
 #define GENERATE_WARN_MESSAGE cout << "WARNING: "
-

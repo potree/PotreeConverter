@@ -6,7 +6,7 @@
 #ifdef _WIN32
 	#define NOMINMAX 
 	#include "windows.h"
-#elif defined(__linux__)
+#else
 	#include <sys/mman.h>
 	#include <unistd.h>
 #endif
@@ -19,7 +19,7 @@ shared_ptr<VBuffer> VBuffer::create(i64 size){
 	SYSTEM_INFO sysinfo;
 	GetSystemInfo(&sysinfo);
 	buffer->pageSize = sysinfo.dwPageSize;
-#elif defined(__linux__)
+#else
 	buffer->pageSize = sysconf(_SC_PAGESIZE);
 #endif
 	// println("buffer.pageSize: {:L}", buffer.pageSize);
@@ -32,7 +32,7 @@ shared_ptr<VBuffer> VBuffer::create(i64 size){
 
 #ifdef _WIN32
 	ptr = VirtualAlloc(nullptr, virtualCapacity, MEM_RESERVE, PAGE_READWRITE);
-#elif defined(__linux__)
+#else
 	ptr = mmap(nullptr, virtualCapacity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if(ptr == MAP_FAILED) ptr = nullptr;
 #endif
@@ -58,7 +58,7 @@ void VBuffer::commit(i64 size){
 
 	if(size > virtualCapacity){
 		println("ERROR: VBuffer::commit - requested {} bytes exceeds reserved capacity of {} bytes.", size, virtualCapacity);
-		__debugbreak();
+		// __debugbreak();
 		exit(4314);
 	}
 
@@ -73,7 +73,7 @@ void VBuffer::commit(i64 size){
 		println("ERROR: VBuffer::commit - failed to commit {} bytes of physical memory.", target);
 		exit(4315);
 	}
-#elif defined(__linux__)
+#else
 	if(mprotect(ptr, target, PROT_READ | PROT_WRITE) != 0){
 		println("ERROR: VBuffer::commit - failed to commit {} bytes of physical memory.", target);
 		exit(4315);
@@ -113,7 +113,7 @@ void VBuffer::commit(i64 size){
 // 		println("ERROR: VBuffer::commitOrShrink - failed to decommit {} bytes of physical memory.", freeSize);
 // 		exit(4316);
 // 	}
-// #elif defined(__linux__)
+// #else
 // 	// MADV_DONTNEED releases the physical pages back to the OS;
 // 	// PROT_NONE keeps the address range in the same reserved state as create().
 // 	if(madvise(ptr + target, freeSize, MADV_DONTNEED) != 0 ||
@@ -133,7 +133,7 @@ void VBuffer::memcpy(u64 byteOffset, void* source, u64 numBytes){
 
 	if(requiredSize > comittedCapacity){
 		println("ERROR: VBuffer::memcpy - writing {} bytes at offset {} exceeds comitted capacity of {} bytes.", numBytes, byteOffset, comittedCapacity);
-		__debugbreak();
+		// __debugbreak();
 		exit(4317);
 	}
 
@@ -146,7 +146,7 @@ void VBuffer::destroy(){
 
 #ifdef _WIN32
 	VirtualFree(ptr, 0, MEM_RELEASE);
-#elif defined(__linux__)
+#else
 	munmap(ptr, virtualCapacity);
 #endif
 
