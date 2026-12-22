@@ -12,12 +12,22 @@ struct LasTypeInfo {
 };
 
 struct VLR {
-	char userID[16];
+	string userID;
 	uint16_t recordID = 0;
-	uint16_t recordLengthAfterHeader = 0;
-	char description[32];
+	uint64_t recordLengthAfterHeader = 0;
+	string description;
 
 	vector<uint8_t> data;
+};
+
+// Coordinate reference system, in the form in which it's stored in LAS files.
+struct CRS {
+	string wkt;            // content of LASF_Projection/2112
+	vector<VLR> geotiff;   // LASF_Projection/34735, 34736, 34737
+
+	bool empty() const {
+		return wkt.empty() && geotiff.empty();
+	}
 };
 
 struct LasHeader {
@@ -30,7 +40,13 @@ struct LasHeader {
 
 	int pointDataFormat = -1;
 
+	uint16_t globalEncoding = 0;
+
+	// regular VLRs, followed by extended VLRs
 	vector<VLR> vlrs;
+
+	// WKT is preferred if it's available. The GeoTIFF records are kept as is.
+	CRS crs;
 };
 
 

@@ -11,9 +11,8 @@
 #include "logger.h"
 #include "PotreeConverter.h"
 #include "DbgWriter.h"
-#include "brotli/encode.h"
 #include "brotli/decode.h"
-#include "HierarchyBuilder.h"
+#include "OutputWriter.h"
 #include "VBuffer.h"
 #include "VBufferPool.h"
 
@@ -373,182 +372,6 @@ namespace indexer{
 		}
 	}
 
-string Indexer::createMetadata(Options options, State& state, Hierarchy hierarchy) {
-
-	auto min = root->min;
-	auto max = root->max;
-
-	auto d = [](double value) {
-		// Use the shortest round-trippable representation instead of fixed 6-decimal
-		// notation. Fixed notation ("{:f}") silently rounds very small magnitudes to
-		// "0.000000" - e.g. the position scale of small, high-precision models, which
-		// computeScaleOffset floors at size/2^30 (~4e-9). A scale of 0 in metadata.json
-		// makes the viewer decode every point to the same position (x = X*0 + offset).
-		return format("{}", value);
-
-	};
-
-	auto s = [](string str) {
-		return format("\"{}\"", str);
-	};
-
-	auto t = [](int numTabs) {
-		return string(numTabs, '\t');
-	};
-
-	auto toJson = [d](Vector3 value) {
-		return "[" + d(value.x) + ", " + d(value.y) + ", " + d(value.z) + "]";
-	};
-
-	auto vecToJson = [d](vector<double> values) {
-
-		stringstream ss;
-		ss << "[";
-
-		for (int i = 0; i < values.size(); i++) {
-
-			ss << d(values[i]);
-
-			if (i < values.size() - 1) {
-				ss << ", ";
-			}
-		}
-		ss << "]";
-
-		return ss.str();
-	};
-
-	auto vecI64ToJson = [](vector<int64_t> &values) {
-
-		stringstream ss;
-		ss.imbue(std::locale::classic());
-		ss << "[";
-
-		for (int i = 0; i < values.size(); i++) {
-
-			ss << values[i];
-
-			if (i < values.size() - 1) {
-				ss << ", ";
-			}
-		}
-		ss << "]";
-
-		return ss.str();
-	};
-
-	auto octreeDepth = this->octreeDepth;
-	auto getHierarchyJsonString = [hierarchy, octreeDepth, t, s]() {
-
-		stringstream ss;
-		ss.imbue(std::locale::classic());
-		
-		ss << "{" << endl;
-		ss << t(2) << s("firstChunkSize") << ": " << hierarchy.firstChunkSize << ", " << endl;
-		ss << t(2) << s("stepSize") << ": " << hierarchy.stepSize << ", " << endl;
-		ss << t(2) << s("depth") << ": " << octreeDepth << endl;
-		ss << t(1) << "}";
-
-		return ss.str();
-	};
-
-	auto getBoundingBoxJsonString = [min, max, t, s, toJson, vecToJson]() {
-
-		stringstream ss;
-		ss << "{" << endl;
-		ss << t(2) << s("min") << ": " << toJson(min) << ", " << endl;
-		ss << t(2) << s("max") << ": " << toJson(max) << endl;
-		ss << t(1) << "}";
-
-		return ss.str();
-	};
-
-	Attributes& attributes = this->attributes;
-	auto getAttributesJsonString = [&attributes, t, s, toJson, vecToJson, vecI64ToJson]() {
-
-		stringstream ss;
-		ss << "[" << endl;
-
-		for (int i = 0; i < attributes.list.size(); i++) {
-			auto& attribute = attributes.list[i];
-
-			if (i == 0) {
-				ss << t(2) << "{" << endl;
-			}
-
-			ss << t(3) << s("name") << ": " << s(attribute.name) << "," << endl;
-			ss << t(3) << s("description") << ": " << s(attribute.description) << "," << endl;
-			ss << t(3) << s("size") << ": " << attribute.size << "," << endl;
-			ss << t(3) << s("numElements") << ": " << attribute.numElements << "," << endl;
-			ss << t(3) << s("elementSize") << ": " << attribute.elementSize << "," << endl;
-			ss << t(3) << s("type") << ": " << s(getAttributeTypename(attribute.type)) << "," << endl;
-
-			bool emptyHistogram = true;
-			for(int i = 0; i < attribute.histogram.size(); i++){
-				if(attribute.histogram[i] != 0){
-					emptyHistogram = false;
-				}
-			}
-
-			 if(attribute.size == 1 && !emptyHistogram){
-			 	ss << t(3) << s("histogram") << ": " << vecI64ToJson(attribute.histogram) << ", " << endl;
-			 }
-
-			if (attribute.numElements == 1) {
-				ss << t(3) << s("min") << ": " << vecToJson(vector<double>{ attribute.min.x }) << "," << endl;
-				ss << t(3) << s("max") << ": " << vecToJson(vector<double>{ attribute.max.x }) << ","<< endl;
-				ss << t(3) << s("scale") << ": " << vecToJson(vector<double>{ attribute.scale.x }) << ","<< endl;
-				ss << t(3) << s("offset") << ": " << vecToJson(vector<double>{ attribute.offset.x }) << endl;
-			} else if (attribute.numElements == 2) {
-				ss << t(3) << s("min") << ": " << vecToJson(vector<double>{ attribute.min.x, attribute.min.y }) << "," << endl;
-				ss << t(3) << s("max") << ": " << vecToJson(vector<double>{ attribute.max.x, attribute.max.y }) << ","<< endl;
-				ss << t(3) << s("scale") << ": " << vecToJson(vector<double>{ attribute.scale.x, attribute.scale.y }) << ","<< endl;
-				ss << t(3) << s("offset") << ": " << vecToJson(vector<double>{ attribute.offset.x, attribute.offset.y }) << endl;
-			} else if (attribute.numElements == 3) {
-				ss << t(3) << s("min") << ": " << vecToJson(vector<double>{ attribute.min.x, attribute.min.y, attribute.min.z }) << "," << endl;
-				ss << t(3) << s("max") << ": " << vecToJson(vector<double>{ attribute.max.x, attribute.max.y, attribute.max.z }) << ","<< endl;
-				ss << t(3) << s("scale") << ": " << vecToJson(vector<double>{ attribute.scale.x, attribute.scale.y, attribute.scale.z }) << ","<< endl;
-				ss << t(3) << s("offset") << ": " << vecToJson(vector<double>{ attribute.offset.x, attribute.offset.y, attribute.offset.z }) << endl;
-			}
-
-			if (i < attributes.list.size() - 1) {
-				ss << t(2) << "},{" << endl;
-			} else {
-				ss << t(2) << "}" << endl;
-			}
-
-		}
-		
-
-		ss << t(1) << "]";
-
-		return ss.str();
-	};
-
-	stringstream ss;
-	ss.imbue(std::locale::classic());
-
-	ss << t(0) << "{" << endl;
-	ss << t(1) << s("version") << ": " << s("2.0") << "," << endl;
-	ss << t(1) << s("name") << ": " << s(options.name) << "," << endl;
-	ss << t(1) << s("description") << ": " << s("") << "," << endl;
-	ss << t(1) << s("points") << ": " << state.pointsTotal << "," << endl;
-	ss << t(1) << s("projection") << ": " << s(options.projection) << "," << endl;
-	ss << t(1) << s("hierarchy") << ": " << getHierarchyJsonString() << "," << endl;
-	ss << t(1) << s("offset") << ": " << toJson(attributes.posOffset) << "," << endl;
-	ss << t(1) << s("scale") << ": " << toJson(attributes.posScale) << "," << endl;
-	ss << t(1) << s("spacing") << ": " << d(spacing) << "," << endl;
-	ss << t(1) << s("boundingBox") << ": " << getBoundingBoxJsonString() << "," << endl;
-	ss << t(1) << s("encoding") << ": " << s(options.encoding) << "," << endl;
-	ss << t(1) << s("attributes") << ": " << getAttributesJsonString() << endl;
-	ss << t(0) << "}" << endl;
-
-	string str = ss.str();
-
-
-	return str;
-}
-
 HierarchyChunk Indexer::gatherChunk(Node* start, int levels) {
 	// create vector containing start node and all descendants up to and including levels deeper
 	// e.g. start 0 and levels 5 -> all nodes from level 0 to inclusive 5.
@@ -762,7 +585,7 @@ void computeSumPyramid(Pyramid* pyramid){
 
 }
 
-vector<NodeCandidate> createNodes(Pyramid* pyramid) {
+vector<NodeCandidate> createNodes(Pyramid* pyramid, i64 maxPointsPerNode) {
 
 	vector<NodeCandidate> nodes;
 
@@ -796,7 +619,7 @@ vector<NodeCandidate> createNodes(Pyramid* pyramid) {
 			if (numPoints > 0) {
 				nodes.push_back(candidate);
 			}
-		} else if (numPoints > maxPointsPerChunk) {
+		} else if (numPoints > maxPointsPerNode) {
 			// split (too many points in node)
 
 			for (int i = 0; i < 8; i++) {
@@ -899,7 +722,9 @@ Node* expandTo(Node* node, NodeCandidate& candidate) {
 // 4. Recursively repeat at 1. for identified nodes
 void buildHierarchy(Indexer* indexer, Node* node, shared_ptr<Buffer> points, int64_t numPoints, int64_t depth = 0) {
 
-	if (numPoints <= maxPointsPerChunk) {
+	const i64 maxPointsPerNode = indexer->maxPointsPerNode;
+
+	if (numPoints <= maxPointsPerNode) {
 		Node* realization = node;
 		realization->indexStart = 0;
 		realization->numPoints = numPoints;
@@ -974,7 +799,7 @@ void buildHierarchy(Indexer* indexer, Node* node, shared_ptr<Buffer> points, int
 		memcpy(points->data, tmp->ptr, numPoints * bpp);
 	}
 
-	vector<NodeCandidate> nodes = createNodes(pyramid);
+	vector<NodeCandidate> nodes = createNodes(pyramid, maxPointsPerNode);
 	vector<Node*> needRefinement;
 
 	// Turn candidates into actual nodes
@@ -996,7 +821,7 @@ void buildHierarchy(Indexer* indexer, Node* node, shared_ptr<Buffer> points, int
 
 		realization->points = buffer;
 
-		if (realization->numPoints > maxPointsPerChunk) {
+		if (realization->numPoints > maxPointsPerNode) {
 			needRefinement.push_back(realization);
 		}
 
@@ -1047,7 +872,7 @@ void buildHierarchy(Indexer* indexer, Node* node, shared_ptr<Buffer> points, int
 			int64_t numUniquePoints = counters.size();
 			int64_t numDuplicates = numPointsInBox - numUniquePoints;
 
-			if (numDuplicates < maxPointsPerChunk / 2) {
+			if (numDuplicates < maxPointsPerNode / 2) {
 				// few uniques, just unfavouribly distributed points
 				// print warning but continue
 
@@ -1255,6 +1080,8 @@ void serialize_stage_chunkroots(
 	}
 	js["nodes"] = jsNodes;
 
+	js["writer"] = indexer.writer->saveState();
+
 
 	string statePath = stageDir + "/state.json";
 	writeFile(statePath, js.dump(2));
@@ -1339,7 +1166,6 @@ void load_stage_chunkroots(
 
 	// resume writing where the chunk-roots stage left off, instead of starting
 	// over - octree.bin is appended to, .hierarchyChunks is kept
-	indexer->writer = make_shared<Writer>(indexer, true);
 	indexer->hierarchyFlusher = make_shared<HierarchyFlusher>(targetDir + "/.hierarchyChunks", false);
 	// note: fChunkRoots stays unopened. The merging stage only reads tmpChunkRoots.bin,
 	// and opening the stream for writing would truncate it.
@@ -1347,6 +1173,9 @@ void load_stage_chunkroots(
 	Vector3 rootMin = jsToVec3(js["indexer"]["root"]["min"], 0.0);
 	Vector3 rootMax = jsToVec3(js["indexer"]["root"]["max"], 0.0);
 	indexer->root = make_shared<Node>(js["indexer"]["root"]["name"], rootMin, rootMax);
+
+	indexer->writer = OutputWriter::create(indexer, true);
+	indexer->writer->loadState(js["writer"]);
 
 	// bounding boxes are not serialized; they are fully determined by
 	// the node/chunk name and the root bounding box
@@ -1440,6 +1269,11 @@ void doIndexing(string targetDir, State& state, Options& options, Sampler& sampl
 	indexer.attributes = attributes;
 	indexer.root = make_shared<Node>("r", chunks->min, chunks->max);
 	indexer.spacing = (chunks->max - chunks->min).x / 128.0;
+	if(options.format == "COPC"){
+		// LAZ needs larger nodes for good compression. This is also the default chunk size of LAZ files.
+		indexer.maxPointsPerNode = 50'000;
+	}
+	indexer.writer = OutputWriter::create(&indexer);
 
 	auto onNodeCompleted = [&indexer](Node* node) {
 		indexer.writer->writeAndUnload(node);
@@ -1749,17 +1583,7 @@ void doMerging(string targetDir, State& state, Options& options, Sampler& sample
 	indexer.hierarchyFlusher->flush(hierarchyStepSize);
 
 	string hierarchyDir = indexer.targetDir + "/.hierarchyChunks";
-	HierarchyBuilder builder(hierarchyDir, hierarchyStepSize);
-	builder.build();
-
-	Hierarchy hierarchy = {
-		.stepSize = hierarchyStepSize,
-		.firstChunkSize = builder.batch_root->byteSize,
-	};
-
-	string metadataPath = targetDir + "/metadata.json";
-	string metadata = indexer.createMetadata(options, state, hierarchy);
-	writeFile(metadataPath, metadata);
+	indexer.writer->finalize(state, hierarchyDir, hierarchyStepSize);
 
 	printElapsedTime("metadata & hierarchy", tStart);
 

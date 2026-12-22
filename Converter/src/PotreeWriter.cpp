@@ -1,8 +1,11 @@
+#include "PotreeWriter.h"
 
-#include "Writer.h"
+#include "brotli/encode.h"
 
 #include "structures.h"
 #include "indexer.h"
+#include "HierarchyBuilder.h"
+#include "logger.h"
 #include "VBufferPool.h"
 
 struct MortonCode {
@@ -368,47 +371,202 @@ void compress(Node* node, Attributes& attributes, VBuffer* encoded, i64* out_enc
 }
 
 
+static string createMetadata(indexer::Indexer* indexer, State& state, i64 hierarchyStepSize, i64 firstChunkSize) {
 
-Writer::Writer(indexer::Indexer* indexer, bool resume){
-	this->indexer = indexer;
+	Options& options = indexer->options;
+	double spacing = indexer->spacing;
+	auto min = indexer->root->min;
+	auto max = indexer->root->max;
 
-	string octreePath = indexer->targetDir + "/octree.bin";
+	auto d = [](double value) {
+		// Use the shortest round-trippable representation instead of fixed 6-decimal
+		// notation. Fixed notation ("{:f}") silently rounds very small magnitudes to
+		// "0.000000" - e.g. the position scale of small, high-precision models, which
+		// computeScaleOffset floors at size/2^30 (~4e-9). A scale of 0 in metadata.json
+		// makes the viewer decode every point to the same position (x = X*0 + offset).
+		return format("{}", value);
 
-	if(resume){
-		// Continue appending to the octree.bin of a previous stage. writePos/flushPos
-		// continue at the current file size so that byteOffsets of newly written nodes
-		// stay consistent with the nodes that were already written. Requires that the
-		// previous stage's writer was closed via closeAndWait(), so that the file
-		// is fully flushed and file_size == its final writePos.
-		i64 filesize = fs::file_size(octreePath);
-		fsOctree.open(octreePath, ios::in | ios::out | ios::binary);
-		fsOctree.seekp(0, ios::end);
-		writePos = filesize;
-		flushPos = filesize;
-	}else{
-		fsOctree.open(octreePath, ios::out | ios::binary);
-	}
+	};
 
-	ringBuffer = VBuffer::create(capacity);
-	ringBuffer->commit(capacity);
-	
-	launchWriterThread();
+	auto s = [](string str) {
+		return format("\"{}\"", str);
+	};
+
+	auto t = [](int numTabs) {
+		return string(numTabs, '\t');
+	};
+
+	auto toJson = [d](Vector3 value) {
+		return "[" + d(value.x) + ", " + d(value.y) + ", " + d(value.z) + "]";
+	};
+
+	auto vecToJson = [d](vector<double> values) {
+
+		stringstream ss;
+		ss << "[";
+
+		for (int i = 0; i < values.size(); i++) {
+
+			ss << d(values[i]);
+
+			if (i < values.size() - 1) {
+				ss << ", ";
+			}
+		}
+		ss << "]";
+
+		return ss.str();
+	};
+
+	auto vecI64ToJson = [](vector<int64_t> &values) {
+
+		stringstream ss;
+		ss.imbue(std::locale::classic());
+		ss << "[";
+
+		for (int i = 0; i < values.size(); i++) {
+
+			ss << values[i];
+
+			if (i < values.size() - 1) {
+				ss << ", ";
+			}
+		}
+		ss << "]";
+
+		return ss.str();
+	};
+
+	auto octreeDepth = indexer->octreeDepth;
+	auto getHierarchyJsonString = [hierarchyStepSize, firstChunkSize, octreeDepth, t, s]() {
+
+		stringstream ss;
+		ss.imbue(std::locale::classic());
+		
+		ss << "{" << endl;
+		ss << t(2) << s("firstChunkSize") << ": " << firstChunkSize << ", " << endl;
+		ss << t(2) << s("stepSize") << ": " << hierarchyStepSize << ", " << endl;
+		ss << t(2) << s("depth") << ": " << octreeDepth << endl;
+		ss << t(1) << "}";
+
+		return ss.str();
+	};
+
+	auto getBoundingBoxJsonString = [min, max, t, s, toJson, vecToJson]() {
+
+		stringstream ss;
+		ss << "{" << endl;
+		ss << t(2) << s("min") << ": " << toJson(min) << ", " << endl;
+		ss << t(2) << s("max") << ": " << toJson(max) << endl;
+		ss << t(1) << "}";
+
+		return ss.str();
+	};
+
+	Attributes& attributes = indexer->attributes;
+	auto getAttributesJsonString = [&attributes, t, s, toJson, vecToJson, vecI64ToJson]() {
+
+		stringstream ss;
+		ss << "[" << endl;
+
+		for (int i = 0; i < attributes.list.size(); i++) {
+			auto& attribute = attributes.list[i];
+
+			if (i == 0) {
+				ss << t(2) << "{" << endl;
+			}
+
+			ss << t(3) << s("name") << ": " << s(attribute.name) << "," << endl;
+			ss << t(3) << s("description") << ": " << s(attribute.description) << "," << endl;
+			ss << t(3) << s("size") << ": " << attribute.size << "," << endl;
+			ss << t(3) << s("numElements") << ": " << attribute.numElements << "," << endl;
+			ss << t(3) << s("elementSize") << ": " << attribute.elementSize << "," << endl;
+			ss << t(3) << s("type") << ": " << s(getAttributeTypename(attribute.type)) << "," << endl;
+
+			bool emptyHistogram = true;
+			for(int i = 0; i < attribute.histogram.size(); i++){
+				if(attribute.histogram[i] != 0){
+					emptyHistogram = false;
+				}
+			}
+
+			 if(attribute.size == 1 && !emptyHistogram){
+			 	ss << t(3) << s("histogram") << ": " << vecI64ToJson(attribute.histogram) << ", " << endl;
+			 }
+
+			if (attribute.numElements == 1) {
+				ss << t(3) << s("min") << ": " << vecToJson(vector<double>{ attribute.min.x }) << "," << endl;
+				ss << t(3) << s("max") << ": " << vecToJson(vector<double>{ attribute.max.x }) << ","<< endl;
+				ss << t(3) << s("scale") << ": " << vecToJson(vector<double>{ attribute.scale.x }) << ","<< endl;
+				ss << t(3) << s("offset") << ": " << vecToJson(vector<double>{ attribute.offset.x }) << endl;
+			} else if (attribute.numElements == 2) {
+				ss << t(3) << s("min") << ": " << vecToJson(vector<double>{ attribute.min.x, attribute.min.y }) << "," << endl;
+				ss << t(3) << s("max") << ": " << vecToJson(vector<double>{ attribute.max.x, attribute.max.y }) << ","<< endl;
+				ss << t(3) << s("scale") << ": " << vecToJson(vector<double>{ attribute.scale.x, attribute.scale.y }) << ","<< endl;
+				ss << t(3) << s("offset") << ": " << vecToJson(vector<double>{ attribute.offset.x, attribute.offset.y }) << endl;
+			} else if (attribute.numElements == 3) {
+				ss << t(3) << s("min") << ": " << vecToJson(vector<double>{ attribute.min.x, attribute.min.y, attribute.min.z }) << "," << endl;
+				ss << t(3) << s("max") << ": " << vecToJson(vector<double>{ attribute.max.x, attribute.max.y, attribute.max.z }) << ","<< endl;
+				ss << t(3) << s("scale") << ": " << vecToJson(vector<double>{ attribute.scale.x, attribute.scale.y, attribute.scale.z }) << ","<< endl;
+				ss << t(3) << s("offset") << ": " << vecToJson(vector<double>{ attribute.offset.x, attribute.offset.y, attribute.offset.z }) << endl;
+			}
+
+			if (i < attributes.list.size() - 1) {
+				ss << t(2) << "},{" << endl;
+			} else {
+				ss << t(2) << "}" << endl;
+			}
+
+		}
+		
+
+		ss << t(1) << "]";
+
+		return ss.str();
+	};
+
+	stringstream ss;
+	ss.imbue(std::locale::classic());
+
+	ss << t(0) << "{" << endl;
+	ss << t(1) << s("version") << ": " << s("2.0") << "," << endl;
+	ss << t(1) << s("name") << ": " << s(options.name) << "," << endl;
+	ss << t(1) << s("description") << ": " << s("") << "," << endl;
+	ss << t(1) << s("points") << ": " << state.pointsTotal << "," << endl;
+	ss << t(1) << s("projection") << ": " << s(options.projection) << "," << endl;
+	ss << t(1) << s("hierarchy") << ": " << getHierarchyJsonString() << "," << endl;
+	ss << t(1) << s("offset") << ": " << toJson(attributes.posOffset) << "," << endl;
+	ss << t(1) << s("scale") << ": " << toJson(attributes.posScale) << "," << endl;
+	ss << t(1) << s("spacing") << ": " << d(spacing) << "," << endl;
+	ss << t(1) << s("boundingBox") << ": " << getBoundingBoxJsonString() << "," << endl;
+	ss << t(1) << s("encoding") << ": " << s(options.encoding) << "," << endl;
+	ss << t(1) << s("attributes") << ": " << getAttributesJsonString() << endl;
+	ss << t(0) << "}" << endl;
+
+	string str = ss.str();
+
+
+	return str;
 }
 
-void Writer::writeAndUnload(Node* node){
+
+PotreeWriter::PotreeWriter(indexer::Indexer* indexer, bool resume)
+	: file(indexer->targetDir + "/octree.bin", resume)
+{
+	this->indexer = indexer;
+}
+
+void PotreeWriter::writeAndUnload(Node* node){
 
 	if(node->numPoints == 0) return;
-
-	auto attributes = indexer->attributes;
-	string encoding = indexer->options.encoding;
 
 	void* sourceBuffer = nullptr;
 	i64 sourceBufferSize = 0;
 
-	if (encoding == "BROTLI") {
+	if (indexer->options.encoding == "BROTLI") {
 		thread_local shared_ptr<VBuffer> vbuffer = VBuffer::create(100'000'000);
 		i64 outSize = 0;
-		compress(node, attributes, vbuffer.get(), &outSize);
+		compress(node, indexer->attributes, vbuffer.get(), &outSize);
 		sourceBuffer = vbuffer->ptr;
 		sourceBufferSize = outSize;
 	} else {
@@ -417,135 +575,24 @@ void Writer::writeAndUnload(Node* node){
 	}
 	
 	node->byteSize = sourceBufferSize;
-	node->byteOffset = write(sourceBuffer, sourceBufferSize);
+	node->byteOffset = file.write(sourceBuffer, sourceBufferSize);
 	VBufferPool::release(node->points);
 	node->points = nullptr;
 }
 
-i64 Writer::write(void* buffer, i64 size){
-
-	if(size <= 0) return writePos;
-
-	if(size > capacity){
-		println("ERROR: Writer::write - write of {} bytes exceeds ring buffer capacity of {} bytes.", size, capacity);
-		exit(4320);
-	}
-
-	u8* source = (u8*)buffer;
-
-	std::unique_lock<std::mutex> lock(mtx);
-
-	// Wait until enough space is free. Free space is the capacity minus the bytes
-	// that have been accepted but not yet written to file. This guarantees we never
-	// overwrite a region that is still pending a flush.
-	cvSpace.wait(lock, [&]{ return (capacity - (writePos - flushPos)) >= size; });
-
-	// Place the data contiguously, wrapping around to the start of the ring when it
-	// would run past the end.
-	i64 offset = writePos % capacity;
-	i64 firstPart = std::min(size, capacity - offset);
-	i64 secondPart = size - firstPart;
-
-	memcpy(ringBuffer->ptr + offset, source, firstPart);
-	if(secondPart > 0){
-		memcpy(ringBuffer->ptr, source + firstPart, secondPart);
-	}
-	
-	i64 byteOffset = writePos;
-
-	writePos += size;
-
-	lock.unlock();
-	cvData.notify_one();
-	
-	return byteOffset;
+void PotreeWriter::closeAndWait(){
+	file.closeAndWait();
 }
 
-void Writer::launchWriterThread(){
-	// Launch a single thread that writes incoming data to fsOctree.
-	writerThread = std::thread([this]{
-		
-		i64 bytesToFlush = 1'000'000'000;
-
-		while(true){
-
-			i64 offset = 0;
-			i64 length = 0;
-
-			{
-				std::unique_lock<std::mutex> lock(mtx);
-
-				cvData.wait(lock, [&]{ return (writePos > flushPos) || closeRequested; });
-
-				i64 available = writePos - flushPos;
-				if(available == 0 && closeRequested){
-					// no pending data and shutdown requested -> done
-					break;
-				}
-
-				offset = flushPos % capacity;
-				// Write at most up to the end of the ring in one go; any wrapped
-				// remainder is picked up on the next iteration.
-				length = std::min(available, capacity - offset);
-			}
-			
-			// Write a maximum of X bytes in a single iteration
-			// length = std::min(length, 100'000'000ll);
-
-			// Disk I/O happens outside the lock so producers can keep filling the
-			// ring buffer. The region [flushPos, writePos) is never touched by write()
-			// until we advance flushPos below, so reading it here is safe.
-			fsOctree.write((char*)(ringBuffer->ptr + offset), length);
-			
-			// Flush every now and then so that we can better observe the current size of the file. 
-			bytesToFlush -= length;
-			if(bytesToFlush <= 0){
-				fsOctree.flush();
-				bytesToFlush = 1'000'000'000;
-			}
-			
-			indexer->bytesWritten += length;
-			indexer->bytesToWrite -= length;
-
-			{
-				std::lock_guard<std::mutex> lock(mtx);
-				flushPos += length;
-			}
-			cvSpace.notify_all();
-		}
-	});
+i64 PotreeWriter::backlogSizeMB(){
+	return file.backlogSizeMB();
 }
 
-void Writer::closeAndWait(){
-	// Wait until all pending writes have been done.
-	{
-		std::lock_guard<std::mutex> lock(mtx);
-		if(closed) return;
-		closeRequested = true;
-	}
-	cvData.notify_all();
+void PotreeWriter::finalize(State& state, string hierarchyDir, int hierarchyStepSize){
 
-	if(writerThread.joinable()){
-		writerThread.join();
-	}
+	HierarchyBuilder builder(hierarchyDir, hierarchyStepSize);
+	builder.build();
 
-	fsOctree.flush();
-	fsOctree.close();
-
-	closed = true;
+	string metadata = createMetadata(indexer, state, hierarchyStepSize, builder.batch_root->byteSize);
+	writeFile(indexer->targetDir + "/metadata.json", metadata);
 }
-
-i64 Writer::backlogSizeMB(){
-	// Bytes accepted via write() but not yet flushed to disk by the writer thread.
-	std::lock_guard<std::mutex> lock(mtx);
-	i64 backlogBytes = writePos - flushPos;
-	return backlogBytes / (1024 * 1024);
-}
-
-
-
-
-
-
-
-

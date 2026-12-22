@@ -69,6 +69,60 @@ LasTypeInfo lasTypeInfo(int typeID) {
 }
 
 
+// string from a fixed-size field that is only null-terminated if it's shorter than the field
+static string fixedString(const char* data, size_t size) {
+	return string(data, std::find(data, data + size, '\0'));
+}
+
+// Appends the extended VLRs of a LAS 1.4 file to header.vlrs
+static void loadEVLRs(string path, LasHeader& header) {
+
+	std::ifstream fin(path, std::ios::binary);
+
+	uint8_t raw[375] = {0};
+	fin.read((char*)raw, sizeof(raw));
+
+	uint8_t versionMinor = raw[25];
+	if (!fin || versionMinor < 4) return;
+
+	uint64_t offset = 0;
+	uint32_t count = 0;
+	memcpy(&offset, raw + 235, 8);
+	memcpy(&count, raw + 243, 4);
+
+	uint64_t filesize = fs::file_size(path);
+	constexpr uint64_t evlrHeaderSize = 60;
+
+	for (uint32_t i = 0; i < count; i++) {
+
+		if (offset + evlrHeaderSize > filesize) return;
+
+		char evlrHeader[evlrHeaderSize];
+		fin.seekg(offset);
+		fin.read(evlrHeader, evlrHeaderSize);
+
+		VLR vlr;
+		vlr.userID = fixedString(evlrHeader + 2, 16);
+		memcpy(&vlr.recordID, evlrHeader + 18, 2);
+		memcpy(&vlr.recordLengthAfterHeader, evlrHeader + 20, 8);
+		vlr.description = fixedString(evlrHeader + 28, 32);
+
+		offset += evlrHeaderSize;
+		if (!fin || vlr.recordLengthAfterHeader > filesize - offset) return;
+
+		// Only load what we need. EVLRs may contain gigabytes of waveform data.
+		bool isNeeded = vlr.userID == "LASF_Projection" || (vlr.userID == "LASF_Spec" && vlr.recordID == 4);
+		if (isNeeded) {
+			vlr.data.resize(vlr.recordLengthAfterHeader);
+			fin.read((char*)vlr.data.data(), vlr.data.size());
+			header.vlrs.push_back(vlr);
+		}
+
+		offset += vlr.recordLengthAfterHeader;
+	}
+}
+
+
 LasHeader loadLasHeader(string path) {
 	laszip_POINTER laszip_reader;
 	laszip_header* header;
@@ -103,6 +157,7 @@ LasHeader loadLasHeader(string path) {
 	result.numPoints = std::max(header->extended_number_of_point_records, uint64_t(header->number_of_point_records));
 
 	result.pointDataFormat = header->point_data_format;
+	result.globalEncoding = header->global_encoding;
 
 	int numVlrs = header->number_of_variable_length_records;
 	for (int i = 0; i < numVlrs; i++) {
@@ -110,6 +165,8 @@ LasHeader loadLasHeader(string path) {
 
 		VLR vlr;
 
+		vlr.userID = fixedString(laszip_vlr.user_id, 16);
+		vlr.description = fixedString(laszip_vlr.description, 32);
 		vlr.recordID = laszip_vlr.record_id;
 		vlr.recordLengthAfterHeader = laszip_vlr.record_length_after_header;
 		vlr.data.resize(vlr.recordLengthAfterHeader);
@@ -117,6 +174,19 @@ LasHeader loadLasHeader(string path) {
 		memcpy(vlr.data.data(), laszip_vlr.data, vlr.recordLengthAfterHeader);
 
 		result.vlrs.push_back(vlr);
+	}
+
+	// laszip skips extended VLRs, but they may contain the WKT
+	loadEVLRs(path, result);
+
+	for (VLR& vlr : result.vlrs) {
+		if (vlr.userID != "LASF_Projection") continue;
+
+		if (vlr.recordID == 2112) {
+			result.crs.wkt = fixedString((const char*)vlr.data.data(), vlr.data.size());
+		} else if (vlr.recordID >= 34735 && vlr.recordID <= 34737) {
+			result.crs.geotiff.push_back(vlr);
+		}
 	}
 
 

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <print>
 #include <cmath>
+#include <execution>
 #include <format>
 
 #include "chunker_countsort_laszip.h"
@@ -233,21 +234,18 @@ namespace chunker_countsort_laszip {
 					double y = coordinates[1];
 					double z = coordinates[2];
 
-					int32_t X = int32_t((x - posOffset.x) / posScale.x);
-					int32_t Y = int32_t((y - posOffset.y) / posScale.y);
-					int32_t Z = int32_t((z - posOffset.z) / posScale.z);
+					int32_t X = quantize(x, posScale.x, posOffset.x);
+					int32_t Y = quantize(y, posScale.y, posOffset.y);
+					int32_t Z = quantize(z, posScale.z, posOffset.z);
 
 					double ux = (double(X) * posScale.x + posOffset.x - min.x) / size.x;
 					double uy = (double(Y) * posScale.y + posOffset.y - min.y) / size.y;
 					double uz = (double(Z) * posScale.z + posOffset.z - min.z) / size.z;
 
-					// we compare bounds of scaled values, 
-					// but scaled values may move slightly out of bounds due to float errors
-					// Try to fix by allowing points which are a tiny bit outside the box. 
-					double upperBound = std::nextafter(1.0, 2.0);
-
-					bool inBox = ux >= 0.0 && uy >= 0.0 && uz >= 0.0;
-					inBox = inBox && ux <= upperBound && uy <= upperBound && uz <= upperBound;
+					// Tolerate points that are outside by up to one quantization step,
+					// e.g. due to float errors or because the bounding box was rounded.
+					bool inBox = x >= min.x - posScale.x && y >= min.y - posScale.y && z >= min.z - posScale.z;
+					inBox = inBox && x <= max.x + posScale.x && y <= max.y + posScale.y && z <= max.z + posScale.z;
 
 					if (!inBox) {
 						stringstream ss;
@@ -293,7 +291,7 @@ namespace chunker_countsort_laszip {
 
 		// Sanity Check
 		bool hasInvalidFiles = false;
-		for_each(execution::par, sources.begin(), sources.end(), [&](Source& source){
+		std::for_each(std::execution::par, sources.begin(), sources.end(), [&](Source& source){
 			laszip_POINTER laszip_reader;
 			laszip_header* header;
 			laszip_BOOL request_reader = 1;
@@ -518,7 +516,10 @@ namespace chunker_countsort_laszip {
 	vector<function<void(int64_t)>> createAttributeHandlers(laszip_header* header, uint8_t* data, laszip_point* point, Attributes& inputAttributes, Attributes& outputAttributes) {
 
 		vector<function<void(int64_t)>> handlers;
-		int attributeOffset = 0;
+
+		// Formats 6 and up have larger fields for returns, classification, scan angle and flags. laszip provides 
+		// them as "extended_..." members, and additionally clamps the values to the smaller fields of the older formats.
+		bool isExtended = header->point_data_format >= 6;
 
 		// reset min/max, we're writing the values to a per-thread copy anyway
 		for (auto& attribute : outputAttributes.list) {
@@ -558,8 +559,8 @@ namespace chunker_countsort_laszip {
 
 			int offsetReturnNumber = outputAttributes.getOffset("return number");
 			Attribute* attributeReturnNumber = outputAttributes.get("return number");
-			auto returnNumber = [data, point, header, offsetReturnNumber, attributeReturnNumber](int64_t offset) {
-				uint8_t value = point->return_number;
+			auto returnNumber = [data, point, isExtended, offsetReturnNumber, attributeReturnNumber](int64_t offset) {
+				uint8_t value = isExtended ? point->extended_return_number : point->return_number;
 
 				memcpy(data + offset + offsetReturnNumber, &value, 1);
 
@@ -569,8 +570,8 @@ namespace chunker_countsort_laszip {
 
 			int offsetNumberOfReturns = outputAttributes.getOffset("number of returns");
 			Attribute* attributeNumberOfReturns = outputAttributes.get("number of returns");
-			auto numberOfReturns = [data, point, header, offsetNumberOfReturns, attributeNumberOfReturns](int64_t offset) {
-				uint8_t value = point->number_of_returns;
+			auto numberOfReturns = [data, point, isExtended, offsetNumberOfReturns, attributeNumberOfReturns](int64_t offset) {
+				uint8_t value = isExtended ? point->extended_number_of_returns : point->number_of_returns;
 
 				memcpy(data + offset + offsetNumberOfReturns, &value, 1);
 
@@ -589,11 +590,14 @@ namespace chunker_countsort_laszip {
 
 			int offsetScanAngle= outputAttributes.getOffset("scan angle");
 			Attribute* attributeScanAngle = outputAttributes.get("scan angle");
-			auto scanAngle = [data, point, header, offsetScanAngle, attributeScanAngle](int64_t offset) {
-				memcpy(data + offset + offsetScanAngle, &point->extended_scan_angle, 2);
+			auto scanAngle = [data, point, isExtended, offsetScanAngle, attributeScanAngle](int64_t offset) {
+				// scan angle rank: 1 degree steps. scan angle: 0.006 degree steps.
+				int16_t value = isExtended ? point->extended_scan_angle : int16_t(std::round(point->scan_angle_rank / 0.006));
 
-				attributeScanAngle->min.x = std::min(attributeScanAngle->min.x, double(point->extended_scan_angle));
-				attributeScanAngle->max.x = std::max(attributeScanAngle->max.x, double(point->extended_scan_angle));
+				memcpy(data + offset + offsetScanAngle, &value, 2);
+
+				attributeScanAngle->min.x = std::min(attributeScanAngle->min.x, double(value));
+				attributeScanAngle->max.x = std::max(attributeScanAngle->max.x, double(value));
 			};
 
 			int offsetUserData = outputAttributes.getOffset("user data");
@@ -607,14 +611,9 @@ namespace chunker_countsort_laszip {
 
 			int offsetClassification = outputAttributes.getOffset("classification");
 			Attribute* attributeClassification = outputAttributes.get("classification");
-			auto classification = [data, point, header, offsetClassification, attributeClassification](int64_t offset) {
+			auto classification = [data, point, isExtended, offsetClassification, attributeClassification](int64_t offset) {
 				
-				uint8_t value = 0;
-				if (point->extended_classification > 31){
-					value = point->extended_classification;
-				}else{
-					value = point->classification;
-				}
+				uint8_t value = isExtended ? point->extended_classification : point->classification;
 
 				data[offset + offsetClassification] = value;
 				attributeClassification->histogram[value]++;
@@ -643,15 +642,32 @@ namespace chunker_countsort_laszip {
 
 			int offsetClassificationFlags = outputAttributes.getOffset("classification flags");
 			Attribute* attributeClassificationFlags = outputAttributes.get("classification flags");
-			auto classificationFlags = [data, point, header, offsetClassificationFlags, attributeClassificationFlags](int64_t offset) {
-				uint8_t value = point->extended_classification_flags;
+			auto classificationFlags = [data, point, isExtended, offsetClassificationFlags, attributeClassificationFlags](int64_t offset) {
+				uint8_t value = 0;
+				if (isExtended) {
+					value = point->extended_classification_flags;
+				} else {
+					value = point->synthetic_flag | (point->keypoint_flag << 1) | (point->withheld_flag << 2);
+				}
 
 				memcpy(data + offset + offsetClassificationFlags, &value, 1);
 
-				attributeClassificationFlags->min.x = std::min(attributeClassificationFlags->min.x, double(point->extended_classification_flags));
-				attributeClassificationFlags->max.x = std::max(attributeClassificationFlags->max.x, double(point->extended_classification_flags));
+				attributeClassificationFlags->min.x = std::min(attributeClassificationFlags->min.x, double(value));
+				attributeClassificationFlags->max.x = std::max(attributeClassificationFlags->max.x, double(value));
 			};
 			
+			int offsetScanFlags = outputAttributes.getOffset("scan flags");
+			Attribute* attributeScanFlags = outputAttributes.get("scan flags");
+			auto scanFlags = [data, point, isExtended, offsetScanFlags, attributeScanFlags](int64_t offset) {
+				uint8_t channel = isExtended ? point->extended_scanner_channel : 0;
+				uint8_t value = channel | (point->scan_direction_flag << 2) | (point->edge_of_flight_line << 3);
+
+				memcpy(data + offset + offsetScanFlags, &value, 1);
+
+				attributeScanFlags->min.x = std::min(attributeScanFlags->min.x, double(value));
+				attributeScanFlags->max.x = std::max(attributeScanFlags->max.x, double(value));
+			};
+
 			int offsetNIR = outputAttributes.getOffset("NIR");
 			Attribute* attributeNIR = outputAttributes.get("NIR");
 			auto nir = [data, point, header, offsetNIR, attributeNIR](int64_t offset) {
@@ -676,19 +692,21 @@ namespace chunker_countsort_laszip {
 				{"gps-time", gpsTime},
 				{"classification flags", classificationFlags},
 				{"NIR", nir},
+				{"scan flags", scanFlags},
 			};
 
-			for (auto& attribute : inputAttributes.list) {
+			// Old formats have a scan angle rank, new formats have a scan angle. 
+			// Both are available for all formats since they're converted if necessary.
+			auto isAvailable = [&inputAttributes](string name) {
+				if (name == "scan angle" || name == "scan angle rank") return true;
 
-				attributeOffset += attribute.size;
+				return inputAttributes.get(name) != nullptr;
+			};
 
-				if (attribute.name == "position") {
-					continue;
-				}
-
+			for (auto& attribute : outputAttributes.list) {
 				bool standardMappingExists = mapping.find(attribute.name) != mapping.end();
-				bool isIncludedInOutput = outputAttributes.get(attribute.name) != nullptr;
-				if (standardMappingExists && isIncludedInOutput) {
+
+				if (standardMappingExists && isAvailable(attribute.name)) {
 					handlers.push_back(mapping[attribute.name]);
 				}
 			}
@@ -696,34 +714,13 @@ namespace chunker_countsort_laszip {
 
 		{ // EXTRA ATTRIBUTES
 
-			// mapping from las format to index of first extra attribute
-			// +1 for all formats with returns, which is split into return number and number of returns
-			unordered_map<int, int> formatToExtraIndex = {
-				{0, 8},
-				{1, 9},
-				{2, 9},
-				{3, 10},
-				{4, 14},
-				{5, 15},
-				{6, 10},
-				{7, 11},
-				{8, 12},
-			};
-
-			bool noMapping = formatToExtraIndex.find(header->point_data_format) == formatToExtraIndex.end();
-			if (noMapping) {
-				string msg = "ERROR: las format not supported: " + formatNumber(header->point_data_format) + "\n";
-				cout << msg;
-
-				exit(123);
-			}
-
 			// handle extra bytes individually to compute per-attribute information
-			int firstExtraIndex = formatToExtraIndex[header->point_data_format];
-			int sourceOffset = 0;
+			for (Attribute& inputAttribute : inputAttributes.list) {
 
-			for (int i = firstExtraIndex; i < inputAttributes.list.size(); i++) {
-				Attribute& inputAttribute = inputAttributes.list[i];
+				// not an extra attribute
+				if (inputAttribute.extraBytesOffset < 0) continue;
+
+				int sourceOffset = inputAttribute.extraBytesOffset;
 				Attribute* attribute = outputAttributes.get(inputAttribute.name);
 				int targetOffset = outputAttributes.getOffset(inputAttribute.name);
 
@@ -791,8 +788,6 @@ namespace chunker_countsort_laszip {
 
 					handlers.push_back(handleAttribute);
 				}
-
-				sourceOffset += inputAttribute.size;
 			}
 
 		}
@@ -933,9 +928,9 @@ namespace chunker_countsort_laszip {
 						double y = coordinates[1];
 						double z = coordinates[2];
 
-						int32_t X = int32_t((x - outputAttributes.posOffset.x) / scale.x);
-						int32_t Y = int32_t((y - outputAttributes.posOffset.y) / scale.y);
-						int32_t Z = int32_t((z - outputAttributes.posOffset.z) / scale.z);
+						int32_t X = quantize(x, scale.x, outputAttributes.posOffset.x);
+						int32_t Y = quantize(y, scale.y, outputAttributes.posOffset.y);
+						int32_t Z = quantize(z, scale.z, outputAttributes.posOffset.z);
 
 						memcpy(data + offset + 0, &X, 4);
 						memcpy(data + offset + 4, &Y, 4);

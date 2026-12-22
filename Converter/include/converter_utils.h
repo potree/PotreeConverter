@@ -11,7 +11,7 @@
 #include <atomic>
 #include <map>
 
-//#include "LasLoader/LasLoader.h"
+#include "LasLoader/LasLoader.h"
 #include "unsuck/unsuck.hpp"
 #include "Vector3.h"
 
@@ -45,6 +45,8 @@ struct Source {
 
 	uint64_t numPoints = 0;
 	int bytesPerPoint = 0;
+	uint16_t globalEncoding = 0;
+	CRS crs;
 	Vector3 min;
 	Vector3 max;
 };
@@ -157,6 +159,7 @@ inline void dbgPrint_ts_later(string message, bool now = false) {
 
 struct Options {
 	vector<string> source;
+	string format = "POTREE"; // "POTREE", "COPC"
 	string encoding = "DEFAULT"; // "BROTLI", "UNCOMPRESSED"
 	string chunkdir = "";
 	string outdir = "";
@@ -175,5 +178,9 @@ struct Options {
 	bool noChunking = false;
 	bool noIndexing = false;
 	bool compressChunks = false;
+
+	// determined from the input files
+	CRS crs;
+	bool isAdjustedGpsTime = false; // LAS global encoding, bit 0. false: GPS week time, true: adjusted standard GPS time
 
 };

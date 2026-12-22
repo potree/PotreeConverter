@@ -121,6 +121,10 @@ struct Attribute {
 	Vector3 scale = {1.0, 1.0, 1.0};
 	Vector3 offset = {0.0, 0.0, 0.0};
 
+	// Only for extra attributes of an input file: Byte offset within the extra bytes of a LAS point.
+	// -1 for standard attributes.
+	int extraBytesOffset = -1;
+
 	// histogram that counts occurances of points with same attribute value.
 	// only for 1 byte types, due to storage size
 	vector<int64_t> histogram = vector<int64_t>(256, 0);

@@ -6,14 +6,17 @@
 #include <chrono>
 #include <cstring>
 #include <print>
+#include <format>
 
 #include "structures.h"
 #include "Attributes.h"
 #include "VBuffer.h"
 #include "VBufferPool.h"
 #include "BitEdit.h"
+#include "logger.h"
 
 using std::println;
+using std::format;
 
 struct SamplerRandom : public Sampler {
 

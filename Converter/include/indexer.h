@@ -24,7 +24,7 @@
 #include "unsuck/unsuck.hpp"
 #include "unsuck/TaskPool.hpp"
 #include "structures.h"
-#include "Writer.h"
+#include "OutputWriter.h"
 #include "VBuffer.h"
 
 using json = nlohmann::json;
@@ -46,8 +46,6 @@ namespace indexer{
 
 	//constexpr int numSampleThreads = 10;
 	//constexpr int numFlushThreads = 36;
-	constexpr int maxPointsPerChunk = 10'000;
-
 	inline int numSampleThreads() {
 		return getCpuData().numProcessors;
 	}
@@ -282,7 +280,8 @@ namespace indexer{
 		Attributes attributes;
 		shared_ptr<Node> root;
 
-		shared_ptr<Writer> writer;
+		// created after options and attributes are set
+		shared_ptr<OutputWriter> writer;
 		shared_ptr<HierarchyFlusher> hierarchyFlusher;
 
 		vector<shared_ptr<Node>> detachedParts;
@@ -292,6 +291,9 @@ namespace indexer{
 		double scale = 0.001;
 		double spacing = 1.0;
 
+		// nodes with more points are split
+		i64 maxPointsPerNode = 10'000;
+
 		atomic_int64_t dbg = 0;
 
 		mutex mtx_depth;
@@ -299,8 +301,6 @@ namespace indexer{
 
 		//shared_ptr<TaskPool<FlushTask>> flushPool;
 		atomic_int64_t bytesInMemory = 0;
-		atomic_int64_t bytesToWrite = 0;
-		atomic_int64_t bytesWritten = 0;
 
 		mutex mtx_chunkRoot;
 		fstream fChunkRoots;
@@ -314,7 +314,6 @@ namespace indexer{
 
 			this->targetDir = targetDir;
 
-			writer = make_shared<Writer>(this);
 			hierarchyFlusher = make_shared<HierarchyFlusher>(targetDir + "/.hierarchyChunks");
 
 			string chunkRootFile = targetDir + "/tmpChunkRoots.bin";
@@ -328,8 +327,6 @@ namespace indexer{
 		void waitUntilWriterBacklogBelow(int maxMegabytes);
 
 		void waitUntilMemoryBelow(int maxMegabytes);
-
-		string createMetadata(Options options, State& state, Hierarchy hierarchy);
 
 		string createDebugHierarchy();
 

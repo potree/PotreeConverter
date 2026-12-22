@@ -38,6 +38,15 @@ Altough the converter made a major step to version 2.0, the format it produces i
 	* Poisson-disk sampling (default): ```PotreeConverter.exe <input> -o <outputDir> -m poisson```
 	* Random sampling: ```PotreeConverter.exe <input> -o <outputDir> -m random```
 
+## COPC
+
+```PotreeConverter.exe <input> -o <outputDir> --format copc``` creates a single [COPC](https://copc.io) file, ```<outputDir>/<name>.copc.laz```, instead of the Potree format.
+
+* The output uses LAS point format 6, 7 (with RGB) or 8 (with RGB and NIR). Older formats are converted. Waveforms are not supported.
+* ```--attributes``` only affects RGB, NIR and extra attributes, because the others are mandatory in these point formats.
+* The coordinate system is copied from the input. COPC requires WKT, so if the input uses GeoTIFF keys, specify it with ```--projection "<WKT>"```.
+* ```--generate-page``` is not available because the bundled Potree viewer can't load COPC files.
+
 In Potree, modify one of the examples with following load command:
 
 ```javascript

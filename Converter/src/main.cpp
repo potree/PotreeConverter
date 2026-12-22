@@ -12,6 +12,7 @@
 #include "Attributes.h"
 #include "PotreeConverter.h"
 #include "logger.h"
+#include "CopcWriter.h"
 #include "Monitor.h"
 
 #include "arguments/Arguments.hpp"
@@ -25,7 +26,8 @@ Options parseArguments(int argc, char** argv) {
 	args.addArgument("help,h", "Display help information");
 	args.addArgument("outdir,o", "Output directory");
 	args.addArgument("chunkdir", "Directory for intermediate chunk data. ");
-	args.addArgument("encoding", "Encoding type \"BROTLI\", \"UNCOMPRESSED\" (default)");
+	args.addArgument("format", "Output format \"POTREE\" (default), \"COPC\"");
+	args.addArgument("encoding", "Encoding type \"BROTLI\", \"UNCOMPRESSED\" (default). Potree format only.");
 	args.addArgument("method,m", "Point sampling method \"poisson\", \"random\"");
 	args.addArgument("chunkMethod", "Chunking method");
 	args.addArgument("keep-chunks", "Skip deleting temporary chunks during conversion");
@@ -33,7 +35,7 @@ Options parseArguments(int argc, char** argv) {
 	args.addArgument("no-chunking", "Disable chunking phase");
 	args.addArgument("no-indexing", "Disable indexing phase");
 	args.addArgument("attributes", "Attributes in output file");
-	args.addArgument("projection", "Add the projection of the pointcloud to the metadata");
+	args.addArgument("projection", "Projection of the pointcloud. By default, COPC files use the projection of the input files; specify WKT to override it");
 	args.addArgument("generate-page,p", "Generate a ready to use web page with the given name");
 	args.addArgument("title", "Page title used when generating a web page");
 	args.addArgument("stage", "CHUNKING, INDEXING, MERGING");
@@ -56,6 +58,15 @@ Options parseArguments(int argc, char** argv) {
 	if (source.size() == 0) {
 		cout << "PotreeConverter <source> -o <outdir>" << endl;
 		cout << endl << "For a list of options, use --help or -h" << endl;
+
+		exit(1);
+	}
+
+	string format = args.get("format").as<string>("POTREE");
+	std::transform(format.begin(), format.end(), format.begin(), ::toupper);
+	if (format != "POTREE" && format != "COPC") {
+		cout << "ERROR: unknown output format: " << format << endl;
+		cout << "valid values for --format are: POTREE, COPC" << endl;
 
 		exit(1);
 	}
@@ -127,6 +138,11 @@ Options parseArguments(int argc, char** argv) {
 	if (generatePage) {
 		pageName = args.get("generate-page").as<string>();
 	}
+	if (generatePage && format == "COPC") {
+		cout << "ERROR: --generate-page is not available for COPC. The bundled Potree viewer can't load COPC files." << endl;
+
+		exit(1);
+	}
 	string pageTitle = args.get("title").as<string>();
 	string projection = args.get("projection").as<string>();
 
@@ -145,6 +161,7 @@ Options parseArguments(int argc, char** argv) {
 	options.outdir = outdir;
 	options.chunkdir = chunkdir;
 	options.method = method;
+	options.format = format;
 	options.encoding = encoding;
 	options.chunkMethod = chunkMethod;
 	//options.flags = flags;
@@ -226,12 +243,63 @@ Curated curateSources(vector<string> paths) {
 		source.max = max;
 		source.numPoints = header.numPoints;
 		source.filesize = filesize;
+		source.globalEncoding = header.globalEncoding;
+		source.crs = header.crs;
 
 		lock_guard<mutex> lock(mtx);
 		sources.push_back(source);
 	});
 
+	// Files are loaded in parallel, so sort them to get reproducible results
+	std::sort(sources.begin(), sources.end(), [](const Source& a, const Source& b) { return a.path < b.path; });
+
 	return {name, sources};
+}
+
+// COPC stores information that applies to the whole file, so we need to find a common denominator of all input files.
+void computeGlobalLasProperties(Options& options, const vector<Source>& sources) {
+
+	auto isAdjustedGpsTime = [](const Source& source) { return (source.globalEncoding & 1) != 0; };
+
+	bool mixedCRS = false;
+	bool mixedTime = false;
+
+	for (const Source& source : sources) {
+		if (source.crs.empty()) continue;
+
+		if (options.crs.empty()) {
+			options.crs = source.crs;
+		} else if (options.crs.wkt != source.crs.wkt) {
+			mixedCRS = true;
+		}
+	}
+
+	if (!sources.empty()) {
+		options.isAdjustedGpsTime = isAdjustedGpsTime(sources[0]);
+
+		for (const Source& source : sources) {
+			mixedTime = mixedTime || isAdjustedGpsTime(source) != options.isAdjustedGpsTime;
+		}
+	}
+
+	if (mixedCRS) logger::WARN("Input files have different coordinate systems. The output file will specify the first one.");
+	if (mixedTime) logger::WARN("Input files have different types of GPS time. The output file will specify the type of the first one.");
+
+	if (options.projection != "") {
+		// e.g. PROJCS["...", GEOGCS["...", COMPD_CS["...", PROJCRS["..."
+		bool isWKT = options.projection.find('[') != string::npos;
+
+		if (isWKT) {
+			options.crs.wkt = options.projection;
+		} else {
+			logger::WARN("COPC requires a projection in WKT format. Ignoring --projection.");
+		}
+	}
+
+	if (options.crs.wkt == "" && !options.crs.geotiff.empty()) {
+		logger::WARN("Input files specify the coordinate system as GeoTIFF keys, but COPC requires WKT. "
+			"The keys are copied to the output, but most applications will ignore them. Use --projection to specify the coordinate system as WKT.");
+	}
 }
 
 
@@ -580,6 +648,18 @@ int main(int argc, char** argv) {
 	}
 
 	auto outputAttributes = computeOutputAttributes(sources, options.attributes);
+
+	if (options.format == "COPC") {
+		// always start with all attributes, since COPC has mandatory ones
+		auto allAttributes = computeOutputAttributes(sources, {});
+		outputAttributes = CopcWriter::selectAttributes(allAttributes, options.attributes);
+		computeGlobalLasProperties(options, sources);
+
+		if (options.name == "" || options.name == "." || options.name == "..") {
+			options.name = "pointcloud";
+		}
+	}
+
 	cout << toString(outputAttributes);
 
 	auto stats = computeStats(sources);

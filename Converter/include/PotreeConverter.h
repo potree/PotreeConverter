@@ -77,17 +77,41 @@ inline ScaleOffset computeScaleOffset(Vector3 min, Vector3 max, Vector3 targetSc
 
 
 
+// Returns the largest position <= value that is located on the grid,
+// or value itself if scale does not match the grid.
+inline double alignToGrid(double value, double scale, double gridScale, double gridOffset) {
+
+	if (scale != gridScale) return value;
+
+	// Tolerance because a value on the grid may be slightly below due to float errors.
+	double tolerance = 0.001;
+	double steps = std::floor((value - gridOffset) / scale + tolerance);
+
+	return gridOffset + steps * scale;
+}
+
+// Integer coordinate of a position. Rounds to the nearest, so that coordinates
+// that are already multiples of scale are preserved.
+inline int32_t quantize(double value, double scale, double offset) {
+
+	double steps = std::round((value - offset) / scale);
+
+	// Clamp because Potree 1.7 interprets coordinates as unsigned integers.
+	return int32_t(std::max(steps, 0.0));
+}
+
 inline vector<Attribute> parseExtraAttributes(LasHeader& header) {
 
 	// vector<uint8_t> extraData;
 	vector<Attribute> attributes;
 
 	for (auto& vlr : header.vlrs) {
-		if (vlr.recordID == 4) {
+		if (vlr.userID == "LASF_Spec" && vlr.recordID == 4) {
 			auto extraData = vlr.data;
 
 			constexpr int recordSize = 192;
 			int numExtraAttributes = extraData.size() / recordSize;
+			int extraBytesOffset = 0;
 
 			for (int i = 0; i < numExtraAttributes; i++) {
 
@@ -114,6 +138,13 @@ inline vector<Attribute> parseExtraAttributes(LasHeader& header) {
 				memcpy(chrDescription, extraData.data() + offset + 160, 32);
 				string description(chrDescription);
 
+				if (type == 0) {
+					// undocumented extra bytes. <options> stores the size.
+					// We don't know what they are, but following attributes are located after them.
+					extraBytesOffset += options;
+					continue;
+				}
+
 				auto info = lasTypeInfo(type);
 				string typeName = getAttributeTypename(info.type);
 				int elementSize = getAttributeTypeSize(info.type);
@@ -123,6 +154,8 @@ inline vector<Attribute> parseExtraAttributes(LasHeader& header) {
 				xyz.description = description;
 				xyz.scale = aScale;
 				xyz.offset = aOffset;
+				xyz.extraBytesOffset = extraBytesOffset;
+				extraBytesOffset += size;
 
 				attributes.push_back(xyz);
 			}
@@ -157,6 +190,10 @@ inline vector<Attribute> computeOutputAttributes(LasHeader& header) {
 	Attribute classificationFlags("classification flags", 1, 1, 1, AttributeType::UINT8);
 	Attribute scanAngle("scan angle", 2, 1, 2, AttributeType::INT16);
 	Attribute NIR("NIR", 2, 1, 2, AttributeType::UINT16);
+	Attribute scanFlags("scan flags", 1, 1, 1, AttributeType::UINT8);
+
+	classificationFlags.description = "synthetic, keypoint, withheld, overlap";
+	scanFlags.description = "channel (2 bit), direction, edge";
 
 	vector<Attribute> list;
 
@@ -190,6 +227,12 @@ inline vector<Attribute> computeOutputAttributes(LasHeader& header) {
 		exit(123);
 	}
 
+	// Formats 0 to 5 store these flags together with the classification
+	if (format <= 5) {
+		list.push_back(classificationFlags);
+	}
+	list.push_back(scanFlags);
+
 	vector<Attribute> extraAttributes = parseExtraAttributes(header);
 
 	list.insert(list.end(), extraAttributes.begin(), extraAttributes.end());
@@ -209,11 +252,15 @@ inline Attributes computeOutputAttributes(vector<Source>& sources, vector<string
 	vector<Attribute> fullAttributeList;
 	unordered_map<string, int> acceptedAttributeNames;
 
+	// The integer grid (scale and offset) of one of the source files. We align our own grid to it.
+	string gridPath = "";
+	Vector3 gridScale, gridOffset;
+
 	// compute scale and offset from all sources
 	{
 		mutex mtx;
 		auto parallel = std::execution::par;
-		for_each(parallel, sources.begin(), sources.end(), [&mtx, &sources, &scaleMin, &min, &max, requestedAttributes, &fullAttributeList, &acceptedAttributeNames](Source source) {
+		for_each(parallel, sources.begin(), sources.end(), [&mtx, &sources, &scaleMin, &min, &max, &gridPath, &gridScale, &gridOffset, requestedAttributes, &fullAttributeList, &acceptedAttributeNames](Source source) {
 
 			auto header = loadLasHeader(source.path);
 
@@ -242,12 +289,24 @@ inline Attributes computeOutputAttributes(vector<Source>& sources, vector<string
 			max.y = std::max(max.y, header.max.y);
 			max.z = std::max(max.z, header.max.z);
 
+			// pick by path, so that the result does not depend on the thread schedule
+			if (gridPath == "" || source.path < gridPath) {
+				gridPath = source.path;
+				gridScale = header.scale;
+				gridOffset = header.offset;
+			}
+
 			mtx.unlock();
 			});
 
 		auto scaleOffset = computeScaleOffset(min, max, scaleMin);
 		scale = scaleOffset.scale;
 		offset = scaleOffset.offset;
+
+		// Snap to the integer grid of the source file, so that coordinates are preserved exactly.
+		offset.x = alignToGrid(offset.x, scale.x, gridScale.x, gridOffset.x);
+		offset.y = alignToGrid(offset.y, scale.y, gridScale.y, gridOffset.y);
+		offset.z = alignToGrid(offset.z, scale.z, gridScale.z, gridOffset.z);
 
 		if (scaleMin.x != scale.x || scaleMin.y != scale.y || scaleMin.z != scale.z) {
 			GENERATE_WARN_MESSAGE << "scale/offset/bounding box were adjusted. "

@@ -11,11 +11,16 @@ set(CMAKE_BUILD_TYPE "Release" CACHE STRING "" FORCE)
 
 set(HEADER_FILES  
 	./Converter/include/Attributes.h
+	./Converter/include/AsyncFileWriter.h
 	./Converter/include/chunker_countsort_laszip.h
 	./Converter/include/ChunkRefiner.h
 	./Converter/include/ConcurrentWriter.h
 	./Converter/include/converter_utils.h
+	./Converter/include/CopcWriter.h
 	./Converter/include/indexer.h
+	./Converter/include/LazChunkEncoder.h
+	./Converter/include/OutputWriter.h
+	./Converter/include/PotreeWriter.h
 	./Converter/include/prototyping.h
 	./Converter/include/sampler_poisson.h
 	./Converter/include/sampler_random.h
@@ -33,7 +38,11 @@ add_executable(PotreeConverter
 	./Converter/src/main.cpp
 	./Converter/src/logger.cpp
 	./Converter/src/VBuffer.cpp
-	./Converter/src/Writer.cpp
+	./Converter/src/AsyncFileWriter.cpp
+	./Converter/src/CopcWriter.cpp
+	./Converter/src/LazChunkEncoder.cpp
+	./Converter/src/OutputWriter.cpp
+	./Converter/src/PotreeWriter.cpp
 	./Converter/modules/LasLoader/LasLoader.cpp
 	./Converter/modules/unsuck/unsuck_platform_specific.cpp
 	${HEADER_FILES}
