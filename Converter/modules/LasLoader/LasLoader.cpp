@@ -133,7 +133,12 @@ LasHeader loadLasHeader(string path) {
 
 	laszip_create(&laszip_reader);
 	laszip_request_compatibility_mode(laszip_reader, request_reader);
-	laszip_open_reader(laszip_reader, path.c_str(), &is_compressed);
+	if (laszip_open_reader(laszip_reader, path.c_str(), &is_compressed) != 0) {
+		laszip_CHAR* message = nullptr;
+		laszip_get_error(laszip_reader, &message);
+
+		fileError("could not open LAS/LAZ file: " + path + ", reason: " + (message ? message : "unknown"));
+	}
 	laszip_get_header_pointer(laszip_reader, &header);
 
 	LasHeader result;

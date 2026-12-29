@@ -168,6 +168,11 @@ struct ConcurrentWriter {
 
 			fout.close();
 
+			// also set if opening the file or a previous write failed
+			if (!fout) {
+				fileError("could not write file: " + path + ". Is the disk full?");
+			}
+
 			{
 				lock_guard<mutex> lockT(mtx_todo);
 				lock_guard<mutex> lockJ(mtx_join);

@@ -9,6 +9,7 @@
 #include "indexer.h"
 #include "logger.h"
 #include "structures.h"
+#include "TemporaryFiles.h"
 
 constexpr int LAS_HEADER_SIZE = 375;
 constexpr int VLR_HEADER_SIZE = 54;
@@ -565,7 +566,7 @@ static vector<CopcWriter::HierarchyEntry> loadHierarchy(string hierarchyDir){
 
 	for(auto& file : fs::directory_iterator(hierarchyDir)){
 
-		if(file.path().extension() != ".bin") continue;
+		if(file.path().extension() != ".bin" || !tmpfiles::isNodeFile(file.path())) continue;
 
 		string batchName = file.path().stem().string();
 		auto buffer = readBinaryFile(file.path().string());
@@ -761,5 +762,5 @@ void CopcWriter::finalize(State& state, string hierarchyDir, int hierarchyStepSi
 		exit(6548);
 	}
 
-	fs::remove_all(hierarchyDir);
+	tmpfiles::removeDirectory(hierarchyDir);
 }

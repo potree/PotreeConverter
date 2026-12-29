@@ -19,6 +19,7 @@
 #include "unsuck/TaskPool.hpp"
 #include "Vector3.h"
 #include "ConcurrentWriter.h"
+#include "TemporaryFiles.h"
 
 #include "json/json.hpp"
 #include "laszip/laszip_api.h"
@@ -129,6 +130,43 @@ namespace chunker_countsort_laszip {
 	}
 
 
+	void lasError(laszip_POINTER reader, string path, string action) {
+		laszip_CHAR* message = nullptr;
+		laszip_get_error(reader, &message);
+
+		logger::ERROR("Failed to " + action + ", canceling conversion. Is the file damaged or incomplete? file: " + path 
+			+ ", reason: " + (message ? message : "unknown"));
+
+		fatalExit();
+	}
+
+	laszip_POINTER openLasReader(string path) {
+		laszip_POINTER reader = nullptr;
+		laszip_BOOL request_reader = 1;
+		laszip_BOOL is_compressed = iEndsWith(path, ".laz") ? 1 : 0;
+
+		laszip_create(&reader);
+		laszip_request_compatibility_mode(reader, request_reader);
+
+		if (laszip_open_reader(reader, path.c_str(), &is_compressed) != 0) {
+			lasError(reader, path, "open file");
+		}
+
+		return reader;
+	}
+
+	void seekPoint(laszip_POINTER reader, string path, int64_t pointIndex) {
+		if (laszip_seek_point(reader, pointIndex) != 0) {
+			lasError(reader, path, "find point " + to_string(pointIndex));
+		}
+	}
+
+	inline void readPoint(laszip_POINTER reader, const string& path, int64_t pointIndex) {
+		if (laszip_read_point(reader) != 0) {
+			lasError(reader, path, "read point " + to_string(pointIndex));
+		}
+	}
+
 	// grid contains index of node in nodes
 	struct NodeLUT {
 		int64_t gridSize;
@@ -194,22 +232,8 @@ namespace chunker_countsort_laszip {
 				bufferSize = numBytes;
 			}
 
-			laszip_POINTER laszip_reader;
-			{
-				laszip_BOOL is_compressed = iEndsWith(path, ".laz") ? 1 : 0;
-				laszip_BOOL request_reader = 1;
-
-				laszip_create(&laszip_reader);
-				laszip_request_compatibility_mode(laszip_reader, request_reader);
-				laszip_open_reader(laszip_reader, path.c_str(), &is_compressed);
-				auto result = laszip_seek_point(laszip_reader, task->firstPoint);
-
-				if (result != 0) {
-					println("ERROR: laszip_seek_point failed. Currupt chunk table?");
-					println("ERROR: could not read file {}", path);
-					exit(623452356);
-				}
-			}
+			laszip_POINTER laszip_reader = openLasReader(path);
+			seekPoint(laszip_reader, path, task->firstPoint);
 
 			double cubeSize = (max - min).max();
 			Vector3 size = { cubeSize, cubeSize, cubeSize };
@@ -225,7 +249,7 @@ namespace chunker_countsort_laszip {
 			for (int i = 0; i < numToRead; i++) {
 				int64_t pointOffset = i * bpp;
 
-				laszip_read_point(laszip_reader);
+				readPoint(laszip_reader, path, task->firstPoint + i);
 				laszip_get_coordinates(laszip_reader, coordinates);
 
 				{
@@ -272,6 +296,12 @@ namespace chunker_countsort_laszip {
 
 			}
 
+			// laszip only notices that a compressed chunk is damaged once it proceeds to the next one,
+			// so read one point more.
+			if (task->firstPoint + numToRead < task->totalPoints) {
+				readPoint(laszip_reader, path, task->firstPoint + numToRead);
+			}
+
 			laszip_close_reader(laszip_reader);
 			laszip_destroy(laszip_reader);
 
@@ -292,14 +322,8 @@ namespace chunker_countsort_laszip {
 		// Sanity Check
 		bool hasInvalidFiles = false;
 		std::for_each(std::execution::par, sources.begin(), sources.end(), [&](Source& source){
-			laszip_POINTER laszip_reader;
+			laszip_POINTER laszip_reader = openLasReader(source.path);
 			laszip_header* header;
-			laszip_BOOL request_reader = 1;
-			laszip_BOOL is_compressed = iEndsWith(source.path, ".laz") ? 1 : 0;
-
-			laszip_create(&laszip_reader);
-			laszip_request_compatibility_mode(laszip_reader, request_reader);
-			laszip_open_reader(laszip_reader, source.path.c_str(), &is_compressed);
 			laszip_get_header_pointer(laszip_reader, &header);
 
 			// Check if chunk table is corrupted.
@@ -331,17 +355,10 @@ namespace chunker_countsort_laszip {
 		//auto parallel = std::execution::par;
 		//for_each(parallel, paths.begin(), paths.end(), [&mtx, &sources](string path) {
 
-			laszip_POINTER laszip_reader;
+			laszip_POINTER laszip_reader = openLasReader(source.path);
 			laszip_header* header;
 			//laszip_point* point;
 			{
-				laszip_create(&laszip_reader);
-
-				laszip_BOOL request_reader = 1;
-				laszip_BOOL is_compressed = iEndsWith(source.path, ".laz") ? 1 : 0;
-
-				laszip_request_compatibility_mode(laszip_reader, request_reader);
-				laszip_open_reader(laszip_reader, source.path.c_str(), &is_compressed);
 				laszip_get_header_pointer(laszip_reader, &header);
 
 				// Check if chunk table is corrupted.
@@ -436,12 +453,12 @@ namespace chunker_countsort_laszip {
 			auto buffer = newBuckets[nodeIndex];
 
 			if(!compressChunks){
-				string path = targetDir + "/chunks/" + node.id + ".bin";
+				string path = targetDir + "/" + tmpfiles::CHUNK_DIR + "/" + node.id + ".bin";
 
 				writer->write(path, buffer);
 			}else{
 				
-				string path = targetDir + "/chunks/" + node.id + ".br";
+				string path = targetDir + "/" + tmpfiles::CHUNK_DIR + "/" + node.id + ".br";
 
 				int quality = 5;
 				int lgwin = BROTLI_DEFAULT_WINDOW;
@@ -897,20 +914,14 @@ namespace chunker_countsort_laszip {
 			}
 
 			{
-				laszip_POINTER laszip_reader;
+				laszip_POINTER laszip_reader = openLasReader(path);
 				laszip_header* header;
 				laszip_point* point;
 
-				laszip_BOOL request_reader = 1;
-				laszip_BOOL is_compressed = iEndsWith(path, ".laz") ? 1 : 0;
-
-				laszip_create(&laszip_reader);
-				laszip_request_compatibility_mode(laszip_reader, request_reader);
-				laszip_open_reader(laszip_reader, path.c_str(), &is_compressed);
 				laszip_get_header_pointer(laszip_reader, &header);
 				laszip_get_point_pointer(laszip_reader, &point);
 
-				laszip_seek_point(laszip_reader, task->firstPoint);
+				seekPoint(laszip_reader, path, task->firstPoint);
 				
 				auto attributeHandlers = createAttributeHandlers(header, data, point, inputAttributes, outputAttributesCopy);
 
@@ -918,7 +929,7 @@ namespace chunker_countsort_laszip {
 				auto aPosition = outputAttributesCopy.get("position");
 
 				for (int64_t i = 0; i < batchSize; i++) {
-					laszip_read_point(laszip_reader);
+					readPoint(laszip_reader, path, task->firstPoint + i);
 					laszip_get_coordinates(laszip_reader, coordinates);
 
 					int64_t offset = i * outputAttributes.bytes;
@@ -1088,17 +1099,9 @@ namespace chunker_countsort_laszip {
 
 		for (auto source: sources) {
 
-			laszip_POINTER laszip_reader;
+			laszip_POINTER laszip_reader = openLasReader(source.path);
 			laszip_header* header;
-			{
-				laszip_BOOL request_reader = 1;
-				laszip_BOOL is_compressed = iEndsWith(source.path, ".laz") ? 1 : 0;
-
-				laszip_create(&laszip_reader);
-				laszip_request_compatibility_mode(laszip_reader, request_reader);
-				laszip_open_reader(laszip_reader, source.path.c_str(), &is_compressed);
-				laszip_get_header_pointer(laszip_reader, &header);
-			}
+			laszip_get_header_pointer(laszip_reader, &header);
 
 			int64_t numPoints = std::max(uint64_t(header->number_of_point_records), header->extended_number_of_point_records);
 			int64_t pointsLeft = numPoints;
@@ -1380,12 +1383,10 @@ namespace chunker_countsort_laszip {
 		state.currentPass = 1;
 
 		{ // prepare/clean target directories
-			string dir = targetDir + "/chunks";
+			string dir = targetDir + "/" + tmpfiles::CHUNK_DIR;
 			fs::create_directories(dir);
 
-			for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-				std::filesystem::remove(entry);
-			}
+			tmpfiles::removeFiles(dir, {"metadata.json"});
 		}
 
 		// COUNT
@@ -1406,7 +1407,7 @@ namespace chunker_countsort_laszip {
 		}
 		
 
-		string metadataPath = targetDir + "/chunks/metadata.json";
+		string metadataPath = targetDir + "/" + tmpfiles::CHUNK_DIR + "/metadata.json";
 		double cubeSize = (max - min).max();
 		Vector3 size = { cubeSize, cubeSize, cubeSize };
 		max = min + cubeSize;

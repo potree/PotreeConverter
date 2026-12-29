@@ -16,6 +16,7 @@ struct AsyncFileWriter{
 	i64 capacity = 1024 * 1024 * 1024;
 	shared_ptr<VBuffer> ringBuffer;
 	fstream fout;   // File to which we write
+	string path;
 
 	// Ring buffer bookkeeping, expressed as monotonically increasing absolute byte
 	// counters. The physical slot for a counter is (counter % capacity).
@@ -42,6 +43,9 @@ struct AsyncFileWriter{
 	i64 write(void* buffer, i64 size);
 
 	void launchWriterThread();
+
+	// exits if a previous write failed
+	void checkWritten();
 
 	void closeAndWait();
 	

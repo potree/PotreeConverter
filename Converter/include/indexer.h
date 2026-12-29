@@ -16,6 +16,7 @@
 #include <mutex>
 #include <condition_variable>
 
+#include "TemporaryFiles.h"
 #include "json/json.hpp"
 
 #include "Attributes.h"
@@ -109,7 +110,7 @@ namespace indexer{
 		}
 
 		void clear(){
-			fs::remove_all(path);
+			tmpfiles::removeFiles(path);
 
 			fs::create_directories(path);
 		}
@@ -203,6 +204,10 @@ namespace indexer{
 				fstream fout(filepath, ios::app | ios::out | ios::binary);
 				fout.write(buffer.data_char, buffer.size);
 				fout.close();
+
+				if(!fout){
+					fileError("could not write file: " + filepath);
+				}
 
 				if(chunks.find(key) == chunks.end()){
 					chunks[key] = 0;
@@ -318,6 +323,10 @@ namespace indexer{
 
 			string chunkRootFile = targetDir + "/tmpChunkRoots.bin";
 			fChunkRoots.open(chunkRootFile, ios::out | ios::binary);
+
+			if(!fChunkRoots){
+				fileError("could not open file for writing: " + chunkRootFile);
+			}
 		}
 
 		~Indexer() {

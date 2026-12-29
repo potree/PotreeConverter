@@ -10,6 +10,8 @@
 #include <atomic>
 #include <print>
 
+#include "unsuck.hpp"
+
 //using namespace std;
 
 using std::thread;
@@ -71,7 +73,12 @@ public:
 					}
 
 					if (task != nullptr) {
-						this->processor(task);
+						try {
+							this->processor(task);
+						} catch (const std::exception& e) {
+							cout << "ERROR: " << e.what() << endl;
+							fatalExit();
+						}
 						busyThreads--;
 					}
 

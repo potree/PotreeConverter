@@ -5,6 +5,7 @@
 #include <filesystem>
 
 #include "structures.h"
+#include "TemporaryFiles.h"
 
 namespace fs = std::filesystem;
 
@@ -306,7 +307,7 @@ struct HierarchyBuilder{
 			// skip root. it get's special treatment
 			if(filepath.filename().string() == "r.bin") continue;
 			// skip non *.bin files
-			if(!iEndsWith(filepath.string(), ".bin")) continue;
+			if(!iEndsWith(filepath.string(), ".bin") || !tmpfiles::isNodeFile(filepath)) continue;
 
 			auto batch = loadBatch(filepath.string());
 
@@ -332,6 +333,9 @@ struct HierarchyBuilder{
 
 		// close/flush file so that we can reopen it to modify beginning
 		fout.close();
+		if(!fout){
+			fileError("could not write file: " + hierarchyFilePath);
+		}
 
 		{ // update beginning of file with root chunk
 			fstream f(hierarchyFilePath, ios::ate | ios::binary | ios::out | ios::in);
@@ -341,12 +345,12 @@ struct HierarchyBuilder{
 
 			f.write(buffer->data_char, buffer->size);
 			f.close();
+			if(!f){
+				fileError("could not write file: " + hierarchyFilePath);
+			}
 		}
 
-		// redundant security check
-		if(iEndsWith(this->path, ".hierarchyChunks")){
-			fs::remove_all(this->path);
-		}
+		tmpfiles::removeDirectory(this->path);
 
 		return;
 	}

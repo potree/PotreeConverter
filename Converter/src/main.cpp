@@ -251,19 +251,30 @@ Curated curateSources(vector<string> paths) {
 	string name = "";
 
 	vector<string> expanded;
+	vector<string> errors;
 	for (auto path : paths) {
+		size_t numBefore = expanded.size();
+
 		if (fs::is_directory(path)) {
 			for (auto& entry : fs::directory_iterator(path)) {
 				string str = entry.path().string();
 
-				if (iEndsWith(str, "las") || iEndsWith(str, "laz")) {
+				if (iEndsWith(str, ".las") || iEndsWith(str, ".laz")) {
 					expanded.push_back(str);
 				}
 			}
-		} else if (fs::is_regular_file(path)) {
-			if (iEndsWith(path, "las") || iEndsWith(path, "laz")) {
-				expanded.push_back(path);
+
+			if (expanded.size() == numBefore) {
+				errors.push_back("directory does not contain any .las or .laz files: " + path);
 			}
+		} else if (fs::is_regular_file(path)) {
+			if (iEndsWith(path, ".las") || iEndsWith(path, ".laz")) {
+				expanded.push_back(path);
+			} else {
+				errors.push_back("not a .las or .laz file: " + path);
+			}
+		} else {
+			errors.push_back("file does not exist: " + path);
 		}
 
 		if (name.size() == 0) {
@@ -271,6 +282,15 @@ Curated curateSources(vector<string> paths) {
 		}
 	}
 	paths = expanded;
+
+	if (!errors.empty()) {
+		for (string error : errors) {
+			logger::ERROR(error);
+		}
+		cout << "Canceling conversion because of invalid input paths." << endl;
+
+		exit(1);
+	}
 
 	cout << "#paths: " << paths.size() << endl;
 
@@ -705,6 +725,18 @@ int main(int argc, char** argv) {
 	// }
 	
 	std::locale::global(getSaneLocale());
+
+	std::set_terminate([]() {
+		try {
+			if (auto exception = std::current_exception()) std::rethrow_exception(exception);
+		} catch (const std::exception& e) {
+			cout << "ERROR: " << e.what() << endl;
+		} catch (...) {
+			cout << "ERROR: unknown exception" << endl;
+		}
+
+		fatalExit();
+	});
 
 	double tStart = now(); 
 

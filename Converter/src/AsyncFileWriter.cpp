@@ -22,6 +22,11 @@ AsyncFileWriter::AsyncFileWriter(string path, bool resume){
 		fout.open(path, ios::out | ios::binary);
 	}
 
+	if(!fout){
+		fileError("could not open file for writing: " + path);
+	}
+	this->path = path;
+
 	ringBuffer = VBuffer::create(capacity);
 	ringBuffer->commit(capacity);
 	
@@ -114,6 +119,8 @@ void AsyncFileWriter::launchWriterThread(){
 				bytesToFlush = 1'000'000'000;
 			}
 			
+			checkWritten();
+
 			{
 				std::lock_guard<std::mutex> lock(mtx);
 				flushPos += length;
@@ -138,8 +145,15 @@ void AsyncFileWriter::closeAndWait(){
 
 	fout.flush();
 	fout.close();
+	checkWritten();
 
 	closed = true;
+}
+
+void AsyncFileWriter::checkWritten(){
+	if(!fout){
+		fileError("could not write file: " + path + ". Is the disk full?");
+	}
 }
 
 i64 AsyncFileWriter::backlogSizeMB(){

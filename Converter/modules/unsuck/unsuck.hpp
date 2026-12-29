@@ -15,6 +15,8 @@
 #include <thread>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <print>
 
 using std::cout;
@@ -37,6 +39,21 @@ using std::println;
 namespace fs = std::filesystem;
 
 static long long unsuck_start_time = high_resolution_clock::now().time_since_epoch().count();
+
+// Exit immediately after an unrecoverable error, from any thread.
+// exit() would run destructors while other threads are still working.
+inline void fatalExit() {
+	cout.flush();
+	fflush(stdout);
+
+	std::_Exit(1);
+}
+
+inline void fileError(const string& message) {
+	cout << "ERROR: " << message << endl;
+
+	fatalExit();
+}
 
 static double Infinity = std::numeric_limits<double>::infinity();
 
@@ -354,6 +371,10 @@ inline bool iEndsWith(const std::string& str, const std::string& suffix) {
 inline string readTextFile(string path) {
 
 	std::ifstream t(path);
+	if (!t) {
+		fileError("could not open file: " + path);
+	}
+
 	std::string str;
 
 	t.seekg(0, std::ios::end);
@@ -382,13 +403,21 @@ inline string readTextFile(string path) {
 inline shared_ptr<Buffer> readBinaryFile(string path) {
 
 	auto file = fopen(path.c_str(), "rb");
+	if (file == nullptr) {
+		fileError("could not open file: " + path);
+	}
+
 	auto size = fs::file_size(path);
 
 	//vector<uint8_t> buffer(size);
 	auto buffer = make_shared<Buffer>(size);
 
-	fread(buffer->data, 1, size, file);
+	auto bytesRead = fread(buffer->data, 1, size, file);
 	fclose(file);
+
+	if (bytesRead != size) {
+		fileError("could not read file: " + path);
+	}
 
 	return buffer;
 }
@@ -466,23 +495,19 @@ inline vector<uint8_t> readBinaryFile(string path, uint64_t start, uint64_t size
 	}
 }
 
+// The entire range must exist, otherwise parts of target would remain uninitialized.
 inline void readBinaryFile(string path, uint64_t start, uint64_t size, void* target) {
 	auto file = fopen(path.c_str(), "rb");
+	if (file == nullptr) {
+		fileError("could not open file: " + path);
+	}
 
-	auto totalSize = fs::file_size(path);
+	fseek_64_all_platforms(file, start, SEEK_SET);
+	auto bytesRead = fread(target, 1, size, file);
+	fclose(file);
 
-	if (start >= totalSize) {
-		return;
-	}if (start + size > totalSize) {
-		auto clampedSize = totalSize - start;
-
-		fseek_64_all_platforms(file, start, SEEK_SET);
-		fread(target, 1, clampedSize, file);
-		fclose(file);
-	} else {
-		fseek_64_all_platforms(file, start, SEEK_SET);
-		fread(target, 1, size, file);
-		fclose(file);
+	if (bytesRead != size) {
+		fileError("could not read " + to_string(size) + " bytes at offset " + to_string(start) + " of file: " + path);
 	}
 }
 
@@ -554,6 +579,10 @@ inline void writeBinaryFile(string path, void* data, size_t size) {
 inline string readFile(string path) {
 
 	std::ifstream t(path);
+	if (!t) {
+		fileError("could not open file: " + path);
+	}
+
 	std::string str;
 
 	t.seekg(0, std::ios::end);
@@ -574,6 +603,10 @@ inline void writeFile(string path, string text) {
 	out << text;
 
 	out.close();
+
+	if (!out) {
+		fileError("could not write file: " + path);
+	}
 }
 
 

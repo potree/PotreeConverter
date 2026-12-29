@@ -57,7 +57,7 @@ namespace indexer{
 	}
 
 	shared_ptr<Chunks> getChunks(string pathIn) {
-		string chunkDirectory = pathIn + "/chunks";
+		string chunkDirectory = tmpfiles::findChunkDirectory(pathIn);
 
 		string metadataText = readTextFile(chunkDirectory + "/metadata.json");
 		json js = json::parse(metadataText);
@@ -158,7 +158,7 @@ namespace indexer{
 			string chunkID = toID(filename);
 
 
-			if (iEndsWith(filename, ".bin") || iEndsWith(filename, ".br")) {
+			if (tmpfiles::isNodeFile(entry.path())) {
 				// acceptable
 			}else{
 				// not a chunk format
@@ -205,6 +205,9 @@ namespace indexer{
 		int64_t size = chunkRoot->points->size;
 
 		fChunkRoots.write((const char*)chunkRoot->points->ptr, size);
+		if (!fChunkRoots) {
+			fileError("could not write file: " + targetDir + "/tmpChunkRoots.bin. Is the disk full?");
+		}
 
 		FlushedChunkRoot fcr;
 		fcr.node = chunkRoot;
@@ -1264,6 +1267,10 @@ void doIndexing(string targetDir, State& state, Options& options, Sampler& sampl
 	shared_ptr<indexer::Chunks> chunks = getChunks(chunkdir);
 	Attributes attributes = chunks->attributes;
 
+	if (chunks->list.empty()) {
+		fileError("no chunks found in " + tmpfiles::findChunkDirectory(chunkdir));
+	}
+
 	Indexer indexer(targetDir);
 	indexer.options = options;
 	indexer.attributes = attributes;
@@ -1495,6 +1502,9 @@ void doIndexing(string targetDir, State& state, Options& options, Sampler& sampl
 	
 	logger::INFO("Closing fChunkRoots stream");
 	indexer.fChunkRoots.close();
+	if (!indexer.fChunkRoots) {
+		fileError("could not write file: " + targetDir + "/tmpChunkRoots.bin. Is the disk full?");
+	}
 	
 	serialize_stage_chunkroots(indexer, chunks, nodes, state, totalPoints, totalBytes, pointsProcessed);
 
@@ -1592,16 +1602,14 @@ void doMerging(string targetDir, State& state, Options& options, Sampler& sample
 
 		// delete chunk directory
 		if (!options.keepChunks) {
-			string chunksMetadataPath = targetDir + "/chunks/metadata.json";
-			string chunksDir = targetDir + "/chunks";
+			// the directory from which chunks were loaded, may be outside of targetDir
+			string chunksDir = fs::path(chunks.list[0]->file).parent_path().string();
 			string chunkrootsDir = indexer.targetDir + "/stage_chunkroots";
 
-			println("deleting '{}'", chunksMetadataPath);
 			println("deleting '{}'", chunksDir);
 			println("deleting '{}'", chunkrootsDir);
-			fs::remove(chunksMetadataPath);
-			fs::remove_all(chunksDir);
-			fs::remove_all(chunkrootsDir);
+			tmpfiles::removeDirectory(chunksDir, {"metadata.json"});
+			tmpfiles::removeDirectory(chunkrootsDir, {"state.json"});
 		}
 
 		// delete chunk roots data
