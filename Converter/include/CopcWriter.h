@@ -21,6 +21,9 @@
 // that space, append nodes as they are finished, and fill in the header at the end.
 struct CopcWriter : public OutputWriter{
 
+	// Name of the file inside the target directory. main() moves it to its destination once it is finished.
+	static constexpr const char* filename = "output.copc.laz";
+
 	// Accumulated over all points that are written
 	struct Stats{
 		i64 numPoints = 0;

@@ -173,7 +173,7 @@ Attributes CopcWriter::selectAttributes(Attributes attributes, vector<string> re
 CopcWriter::CopcWriter(indexer::Indexer* indexer, bool resume){
 
 	this->indexer = indexer;
-	this->path = indexer->targetDir + "/" + indexer->options.name + ".copc.laz";
+	this->path = indexer->targetDir + "/" + filename;
 	this->cubeMin = indexer->root->min;
 	this->cubeMax = indexer->root->max;
 

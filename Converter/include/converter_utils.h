@@ -162,7 +162,8 @@ struct Options {
 	string format = "POTREE"; // "POTREE", "COPC"
 	string encoding = "DEFAULT"; // "BROTLI", "UNCOMPRESSED"
 	string chunkdir = "";
-	string outdir = "";
+	string outdir = "";   // COPC: temporary directory
+	string copcPath = ""; // COPC: final location of the output file
 	string name = "";
 	string method = "";
 	string chunkMethod = "";

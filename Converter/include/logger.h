@@ -9,6 +9,8 @@ namespace logger {
 
 	void addOutputFile(string path);
 
+	void closeOutputFile();
+
 	void info(string msg, string file, int line);
 
 	void warn(string msg, string file, int line);

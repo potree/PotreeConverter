@@ -40,7 +40,9 @@ Altough the converter made a major step to version 2.0, the format it produces i
 
 ## COPC
 
-```PotreeConverter.exe <input> -o <outputDir> --format copc``` creates a single [COPC](https://copc.io) file, ```<outputDir>/<name>.copc.laz```, instead of the Potree format.
+```PotreeConverter.exe <input> -o <path>/<name>.copc.laz``` creates a single [COPC](https://copc.io) file instead of the Potree format. The format is determined by the extension ```.copc.laz``` of the output path.
+
+* Intermediate results are stored in ```<path>/.<name>.copc.laz.tmp```. Once the conversion is finished, the file is moved to its destination, replacing an existing one, and the temporary directory is deleted (unless ```--keep-chunks``` is specified).
 
 * The output uses LAS point format 6, 7 (with RGB) or 8 (with RGB and NIR). Older formats are converted. Waveforms are not supported.
 * ```--attributes``` only affects RGB, NIR and extra attributes, because the others are mandatory in these point formats.

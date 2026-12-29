@@ -45,6 +45,12 @@ void addOutputFile(string path) {
 
 }
 
+void closeOutputFile() {
+	lock_guard<mutex> lock(mtx);
+
+	fout = nullptr;
+}
+
 string formatTime(double duration){
 
 	int hours = duration / 3600.0;

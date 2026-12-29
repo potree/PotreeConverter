@@ -19,14 +19,25 @@
 
 using namespace std;
 
+bool isCopcPath(string path) {
+	return iEndsWith(path, ".copc.laz");
+}
+
+// file name without extension, derived from an input file or directory
+string suggestCopcName(fs::path source) {
+	string name = source.stem().string();
+
+	return name == "" ? "pointcloud" : name;
+}
+
 Options parseArguments(int argc, char** argv) {
 	Arguments args(argc, argv);
 
 	args.addArgument("source,i,", "Input file(s)");
 	args.addArgument("help,h", "Display help information");
-	args.addArgument("outdir,o", "Output directory");
+	args.addArgument("outdir,o", "Output path. A COPC file if it ends with \".copc.laz\", otherwise a directory for the Potree format");
 	args.addArgument("chunkdir", "Directory for intermediate chunk data. ");
-	args.addArgument("format", "Output format \"POTREE\" (default), \"COPC\"");
+	args.addArgument("format", "Output format \"POTREE\", \"COPC\". Optional, by default determined by the output path");
 	args.addArgument("encoding", "Encoding type \"BROTLI\", \"UNCOMPRESSED\" (default). Potree format only.");
 	args.addArgument("method,m", "Point sampling method \"poisson\", \"random\"");
 	args.addArgument("chunkMethod", "Chunking method");
@@ -62,9 +73,9 @@ Options parseArguments(int argc, char** argv) {
 		exit(1);
 	}
 
-	string format = args.get("format").as<string>("POTREE");
+	string format = args.get("format").as<string>("");
 	std::transform(format.begin(), format.end(), format.begin(), ::toupper);
-	if (format != "POTREE" && format != "COPC") {
+	if (format != "" && format != "POTREE" && format != "COPC") {
 		cout << "ERROR: unknown output format: " << format << endl;
 		cout << "valid values for --format are: POTREE, COPC" << endl;
 
@@ -82,36 +93,55 @@ Options parseArguments(int argc, char** argv) {
 		exit(1);
 	}
 
-	string outdir = "";
-	if (args.has("outdir")) {
-		outdir = args.get("outdir").as<string>();
-	} else {
+	bool hasOutput = args.has("outdir");
+	string outdir = hasOutput ? args.get("outdir").as<string>() : "";
 
-		string sourcepath = source[0];
-		fs::path path(sourcepath);
+	// The output path determines the format: *.copc.laz is a COPC file, anything else is a Potree directory.
+	if (hasOutput && isCopcPath(outdir)) {
+		if (format == "POTREE") {
+			cout << "ERROR: --format potree creates a directory, but the output path is a COPC file: " << outdir << endl;
 
-		//cout << fs::canonical(source[0]) << endl;
-		//exit(123);
+			exit(1);
+		}
 
-		if (!fs::exists(path)) {
+		format = "COPC";
+	} else if (hasOutput && (iEndsWith(outdir, ".las") || iEndsWith(outdir, ".laz")) && !fs::is_directory(outdir)) {
+		cout << "ERROR: unsupported output file: " << outdir << endl;
+		cout << "Use the extension .copc.laz to create a COPC file, or specify a directory to create a Potree point cloud." << endl;
 
+		exit(1);
+	} else if (format == "") {
+		format = "POTREE";
+	}
+
+	if (!hasOutput) {
+
+		if (!fs::exists(source[0])) {
 			logger::ERROR("file does not exist: " + source[0]);
 
 			exit(123);
-		} 
+		}
 
-		path = fs::canonical(path);
+		fs::path path = fs::canonical(source[0]);
 
-		string suggestedBaseName = path.filename().string() + "_converted";
-		outdir = sourcepath + "/../" + suggestedBaseName;
+		string base;
+		string extension;
+		if (format == "COPC") {
+			base = (path.parent_path() / suggestCopcName(path)).string();
+			extension = ".copc.laz";
+		} else {
+			base = source[0] + "/../" + path.filename().string() + "_converted";
+		}
+
+		outdir = base + extension;
 
 		int i = 1;
 		while(fs::exists(outdir)) {
-			outdir = sourcepath + "/../" + suggestedBaseName + "_" + std::to_string(i);
+			outdir = base + "_" + std::to_string(i) + extension;
 
 			if (i > 100) {
 
-				logger::ERROR("unsuccessfully tried to find empty output directory. stopped at 100 iterations: " + outdir);
+				logger::ERROR("unsuccessfully tried to find unused output path. stopped at 100 iterations: " + outdir);
 
 				exit(123);
 			}
@@ -119,9 +149,28 @@ Options parseArguments(int argc, char** argv) {
 			i++;
 		}
 
+	} else if (format == "COPC" && !isCopcPath(outdir)) {
+		// --format copc with a directory
+		outdir = outdir + "/" + suggestCopcName(fs::weakly_canonical(source[0])) + ".copc.laz";
 	}
 
 	outdir = fs::weakly_canonical(fs::path(outdir)).string();
+
+	// COPC: Intermediate results are stored in a temporary directory next to the output file.
+	// The name must not change between runs, because stages can be executed separately.
+	string copcPath = "";
+	if (format == "COPC") {
+		copcPath = outdir;
+
+		if (fs::is_directory(copcPath)) {
+			cout << "ERROR: the output path is an existing directory, not a file: " << copcPath << endl;
+
+			exit(1);
+		}
+
+		fs::path path(copcPath);
+		outdir = (path.parent_path() / ("." + path.filename().string() + ".tmp")).string();
+	}
 
 	string chunkdir = "";
 	if(args.has("chunkdir")){
@@ -159,6 +208,7 @@ Options parseArguments(int argc, char** argv) {
 	Options options;
 	options.source = source;
 	options.outdir = outdir;
+	options.copcPath = copcPath;
 	options.chunkdir = chunkdir;
 	options.method = method;
 	options.format = format;
@@ -613,6 +663,31 @@ void generatePage(string exePath, string pagedir, string pagename) {
 
 }
 
+// Moves the finished COPC file out of the temporary directory, and then deletes that directory.
+void moveCopcToDestination(Options& options, string tmpDir) {
+
+	string tmpPath = tmpDir + "/" + CopcWriter::filename;
+
+	std::error_code error;
+	fs::rename(tmpPath, options.copcPath, error);
+	if (error) {
+		logger::ERROR("Could not move '" + tmpPath + "' to '" + options.copcPath + "': " + error.message());
+		exit(1);
+	}
+
+	// chunks and stage data are stored in the temporary directory
+	if (options.keepChunks) return;
+
+	logger::closeOutputFile();
+	fs::remove(tmpDir + "/log.txt", error);
+
+	// Only deletes empty directories, so files that aren't ours are safe.
+	fs::remove(tmpDir, error);
+	if (error) {
+		logger::WARN("Could not delete temporary directory '" + tmpDir + "': " + error.message());
+	}
+}
+
 #include "HierarchyBuilder.h"
 
 int main(int argc, char** argv) {
@@ -655,8 +730,12 @@ int main(int argc, char** argv) {
 		outputAttributes = CopcWriter::selectAttributes(allAttributes, options.attributes);
 		computeGlobalLasProperties(options, sources);
 
-		if (options.name == "" || options.name == "." || options.name == "..") {
-			options.name = "pointcloud";
+		// The output replaces an existing file, so make sure that we don't destroy an input file.
+		for (const Source& source : sources) {
+			if (fs::exists(options.copcPath) && fs::equivalent(source.path, options.copcPath)) {
+				logger::ERROR("The output file is also an input file: " + options.copcPath);
+				exit(1);
+			}
 		}
 	}
 
@@ -673,6 +752,9 @@ int main(int argc, char** argv) {
 		targetDir = targetDir + "/pointclouds/" + options.pageName;
 	}
 	cout << "target directory: '" << targetDir << "'" << endl;
+	if (options.copcPath != "") {
+		cout << "target file: '" << options.copcPath << "'" << endl;
+	}
 	
 
 	State state;
@@ -714,7 +796,14 @@ int main(int argc, char** argv) {
 
 	monitor->stop();
 
-	createReport(options, sources, targetDir, stats, state, tStart);
+	string outputPath = targetDir;
+	bool isFinished = (options.stage == "" || options.stage == "MERGING") && !options.noIndexing;
+	if (options.format == "COPC" && isFinished) {
+		moveCopcToDestination(options, targetDir);
+		outputPath = options.copcPath;
+	}
+
+	createReport(options, sources, outputPath, stats, state, tStart);
 
 
 	return 0;
