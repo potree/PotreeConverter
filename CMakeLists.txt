@@ -18,7 +18,10 @@ set(HEADER_FILES
 	./Converter/include/converter_utils.h
 	./Converter/include/CopcWriter.h
 	./Converter/include/indexer.h
+	./Converter/include/LasFormat.h
 	./Converter/include/LazChunkEncoder.h
+	./Converter/include/LazChunkFiles.h
+	./Converter/include/LazPointCodec.h
 	./Converter/include/OutputWriter.h
 	./Converter/include/PotreeWriter.h
 	./Converter/include/prototyping.h
@@ -40,7 +43,10 @@ add_executable(PotreeConverter
 	./Converter/src/VBuffer.cpp
 	./Converter/src/AsyncFileWriter.cpp
 	./Converter/src/CopcWriter.cpp
+	./Converter/src/LasFormat.cpp
 	./Converter/src/LazChunkEncoder.cpp
+	./Converter/src/LazChunkFiles.cpp
+	./Converter/src/LazPointCodec.cpp
 	./Converter/src/OutputWriter.cpp
 	./Converter/src/PotreeWriter.cpp
 	./Converter/modules/LasLoader/LasLoader.cpp

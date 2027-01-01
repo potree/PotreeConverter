@@ -7,6 +7,7 @@
 
 #include "Attributes.h"
 #include "AsyncFileWriter.h"
+#include "LasFormat.h"
 #include "LazChunkEncoder.h"
 #include "OutputWriter.h"
 #include "converter_utils.h"
@@ -23,19 +24,6 @@ struct CopcWriter : public OutputWriter{
 
 	// Name of the file inside the target directory. main() moves it to its destination once it is finished.
 	static constexpr const char* filename = "output.copc.laz";
-
-	// Accumulated over all points that are written
-	struct Stats{
-		i64 numPoints = 0;
-		i64 pointsByReturn[15] = {0};
-		i32 min[3] = { INT32_MAX, INT32_MAX, INT32_MAX };
-		i32 max[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
-		double gpsMin = Infinity;
-		double gpsMax = -Infinity;
-
-		void add(const laszip_point& point);
-		void add(const Stats& stats);
-	};
 
 	// Same memory layout as "Entry" in the COPC spec.
 	struct HierarchyEntry{
@@ -67,7 +55,7 @@ struct CopcWriter : public OutputWriter{
 	std::unique_ptr<AsyncFileWriter> file;
 
 	std::mutex mtx;
-	Stats stats;
+	LasPointStats stats;
 	vector<std::unique_ptr<LazChunkEncoder>> encoders; // currently unused encoders
 
 	CopcWriter(indexer::Indexer* indexer, bool resume = false);

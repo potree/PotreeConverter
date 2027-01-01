@@ -174,11 +174,12 @@ struct Options {
 	string pageTitle = "";
 	string projection = "";
 	string stage = "";
+	int64_t maxPointsPerNode = 0; // 0: use the default of the output format
 
 	bool keepChunks = false;
 	bool noChunking = false;
 	bool noIndexing = false;
-	bool compressChunks = false;
+	string chunkCompression = "LAZ"; // "LAZ", "BROTLI", "NONE"
 
 	// determined from the input files
 	CRS crs;

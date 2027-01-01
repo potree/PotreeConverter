@@ -24,7 +24,7 @@ namespace tmpfiles{
 		string name = path.stem().string();
 		string extension = path.extension().string();
 
-		if(extension != ".bin" && extension != ".br") return false;
+		if(extension != ".bin" && extension != ".br" && extension != ".laz") return false;
 		if(name.empty() || name[0] != 'r') return false;
 
 		return std::all_of(name.begin() + 1, name.end(), [](char c){ return c >= '0' && c <= '7'; });

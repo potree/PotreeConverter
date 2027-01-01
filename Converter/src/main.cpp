@@ -41,8 +41,9 @@ Options parseArguments(int argc, char** argv) {
 	args.addArgument("encoding", "Encoding type \"BROTLI\", \"UNCOMPRESSED\" (default). Potree format only.");
 	args.addArgument("method,m", "Point sampling method \"poisson\", \"random\"");
 	args.addArgument("chunkMethod", "Chunking method");
+	args.addArgument("max-points-per-node", "Split octree nodes with more points than this, 1000 to 300000. Default: 10000 for Potree, 50000 for COPC");
 	args.addArgument("keep-chunks", "Skip deleting temporary chunks during conversion");
-	args.addArgument("compress-chunks", "Compress temporarily generated chunks to reduce max disk space needed. ");
+	args.addArgument("compress-chunks", "Compression of temporary chunks \"LAZ\" (default), \"BROTLI\", \"NONE\". NONE is faster but needs more disk space");
 	args.addArgument("no-chunking", "Disable chunking phase");
 	args.addArgument("no-indexing", "Disable indexing phase");
 	args.addArgument("attributes", "Attributes in output file");
@@ -91,6 +92,21 @@ Options parseArguments(int argc, char** argv) {
 		cout << "valid values for --method are: poisson, random" << endl;
 
 		exit(1);
+	}
+
+	int64_t maxPointsPerNode = 0;
+	if (args.has("max-points-per-node")) {
+		string value = args.get("max-points-per-node").as<string>();
+		bool isNumber = !value.empty() && value.size() <= 9 && std::all_of(value.begin(), value.end(), [](char c) { return c >= '0' && c <= '9'; });
+
+		maxPointsPerNode = isNumber ? std::stoll(value) : 0;
+
+		if (maxPointsPerNode < 1'000 || maxPointsPerNode > 300'000) {
+			cout << "ERROR: invalid value for --max-points-per-node: " << value << endl;
+			cout << "valid values are integers from 1000 to 300000" << endl;
+
+			exit(1);
+		}
 	}
 
 	bool hasOutput = args.has("outdir");
@@ -196,7 +212,18 @@ Options parseArguments(int argc, char** argv) {
 	string projection = args.get("projection").as<string>();
 
 	bool keepChunks = args.has("keep-chunks");
-	bool compressChunks = args.has("compress-chunks");
+	string chunkCompression = "LAZ";
+	if (args.has("compress-chunks")) {
+		chunkCompression = args.get("compress-chunks").as<string>("LAZ");
+		std::transform(chunkCompression.begin(), chunkCompression.end(), chunkCompression.begin(), ::toupper);
+
+		if (chunkCompression != "LAZ" && chunkCompression != "BROTLI" && chunkCompression != "NONE") {
+			cout << "ERROR: unknown chunk compression: " << chunkCompression << endl;
+			cout << "valid values for --compress-chunks are: LAZ (default), BROTLI, NONE" << endl;
+
+			exit(1);
+		}
+	}
 	bool noChunking = args.has("no-chunking");
 	bool noIndexing = args.has("no-indexing");
 	
@@ -224,8 +251,9 @@ Options parseArguments(int argc, char** argv) {
 	options.keepChunks = keepChunks;
 	options.noChunking = noChunking;
 	options.noIndexing = noIndexing;
-	options.compressChunks = compressChunks;
+	options.chunkCompression = chunkCompression;
 	options.stage = stage;
+	options.maxPointsPerNode = maxPointsPerNode;
 	
 	// Map legacy "noChunking" and "noIndexing" to "stage"
 	{
@@ -326,7 +354,7 @@ Curated curateSources(vector<string> paths) {
 	return {name, sources};
 }
 
-// COPC stores information that applies to the whole file, so we need to find a common denominator of all input files.
+// COPC and temporary LAZ chunks store information that applies to the whole file, so we need to find a common denominator of all input files.
 void computeGlobalLasProperties(Options& options, const vector<Source>& sources) {
 
 	auto isAdjustedGpsTime = [](const Source& source) { return (source.globalEncoding & 1) != 0; };
@@ -352,8 +380,10 @@ void computeGlobalLasProperties(Options& options, const vector<Source>& sources)
 		}
 	}
 
-	if (mixedCRS) logger::WARN("Input files have different coordinate systems. The output file will specify the first one.");
-	if (mixedTime) logger::WARN("Input files have different types of GPS time. The output file will specify the type of the first one.");
+	bool isCopc = options.format == "COPC";
+
+	if (isCopc && mixedCRS) logger::WARN("Input files have different coordinate systems. The output file will specify the first one.");
+	if (isCopc && mixedTime) logger::WARN("Input files have different types of GPS time. The output file will specify the type of the first one.");
 
 	if (options.projection != "") {
 		// e.g. PROJCS["...", GEOGCS["...", COMPD_CS["...", PROJCRS["..."
@@ -361,12 +391,12 @@ void computeGlobalLasProperties(Options& options, const vector<Source>& sources)
 
 		if (isWKT) {
 			options.crs.wkt = options.projection;
-		} else {
+		} else if (isCopc) {
 			logger::WARN("COPC requires a projection in WKT format. Ignoring --projection.");
 		}
 	}
 
-	if (options.crs.wkt == "" && !options.crs.geotiff.empty()) {
+	if (isCopc && options.crs.wkt == "" && !options.crs.geotiff.empty()) {
 		logger::WARN("Input files specify the coordinate system as GeoTIFF keys, but COPC requires WKT. "
 			"The keys are copied to the output, but most applications will ignore them. Use --projection to specify the coordinate system as WKT.");
 	}
@@ -756,11 +786,12 @@ int main(int argc, char** argv) {
 
 	auto outputAttributes = computeOutputAttributes(sources, options.attributes);
 
+	computeGlobalLasProperties(options, sources);
+
 	if (options.format == "COPC") {
 		// always start with all attributes, since COPC has mandatory ones
 		auto allAttributes = computeOutputAttributes(sources, {});
 		outputAttributes = CopcWriter::selectAttributes(allAttributes, options.attributes);
-		computeGlobalLasProperties(options, sources);
 
 		// The output replaces an existing file, so make sure that we don't destroy an input file.
 		for (const Source& source : sources) {

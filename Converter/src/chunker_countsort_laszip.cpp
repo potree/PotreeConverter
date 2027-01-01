@@ -20,6 +20,8 @@
 #include "Vector3.h"
 #include "ConcurrentWriter.h"
 #include "TemporaryFiles.h"
+#include "LazPointCodec.h"
+#include "LazChunkFiles.h"
 
 #include "json/json.hpp"
 #include "laszip/laszip_api.h"
@@ -68,6 +70,7 @@ namespace chunker_countsort_laszip {
 	unordered_map<int, vector<vector<Point>>> buckets;
 
 	ConcurrentWriter* writer = nullptr;
+	unique_ptr<LazChunkFiles> lazFiles;
 
 	struct Node {
 
@@ -441,7 +444,7 @@ namespace chunker_countsort_laszip {
 		return std::move(grid);
 	}
 
-	void addBuckets(string targetDir, vector<shared_ptr<Buffer>>& newBuckets, bool compressChunks) {
+	void addBuckets(string targetDir, vector<shared_ptr<Buffer>>& newBuckets, const string& compression, const Attributes& attributes) {
 
 		for(int nodeIndex = 0; nodeIndex < nodes.size(); nodeIndex++){
 
@@ -452,10 +455,20 @@ namespace chunker_countsort_laszip {
 			auto& node = nodes[nodeIndex];
 			auto buffer = newBuckets[nodeIndex];
 
-			if(!compressChunks){
+			if(compression == "NONE"){
 				string path = targetDir + "/" + tmpfiles::CHUNK_DIR + "/" + node.id + ".bin";
 
 				writer->write(path, buffer);
+			}else if(compression == "LAZ"){
+				string path = targetDir + "/" + tmpfiles::CHUNK_DIR + "/" + node.id + ".laz";
+
+				// large, so reuse it. The attributes are the same for all batches.
+				thread_local unique_ptr<LazPointCodec> codec;
+				if(!codec){
+					codec = std::make_unique<LazPointCodec>(attributes);
+				}
+
+				lazFiles->append(path, *codec, buffer->data_u8, buffer->size / attributes.bytes);
 			}else{
 				
 				string path = targetDir + "/" + tmpfiles::CHUNK_DIR + "/" + node.id + ".br";
@@ -838,6 +851,7 @@ namespace chunker_countsort_laszip {
 		state.duration = 0;
 
 		writer = new ConcurrentWriter(numFlushThreads, state);
+		lazFiles = std::make_unique<LazChunkFiles>(writer, outputAttributes, options.crs, options.isAdjustedGpsTime);
 
 		printElapsedTime("distributePoints0", tStart);
 
@@ -1069,7 +1083,7 @@ namespace chunker_countsort_laszip {
 			state.duration = now() - tStart;
 
 			auto tAddBuckets = now();
-			addBuckets(targetDir, buckets, options.compressChunks);
+			addBuckets(targetDir, buckets, options.chunkCompression, outputAttributes);
 
 			// merge attribute metadata of this batch into global attribute metadata
 			for (int i = 0; i < outputAttributesCopy.list.size(); i++) {
@@ -1149,6 +1163,9 @@ namespace chunker_countsort_laszip {
 		writer->join();
 
 		delete writer;
+
+		lazFiles->finalize();
+		lazFiles = nullptr;
 
 		auto duration = now() - tStart;
 		cout << "finished creating chunks in " << formatNumber(duration) << "s" << endl;

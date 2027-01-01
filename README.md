@@ -37,6 +37,8 @@ Altough the converter made a major step to version 2.0, the format it produces i
     * Optionally specify the sampling strategy:
 	* Poisson-disk sampling (default): ```PotreeConverter.exe <input> -o <outputDir> -m poisson```
 	* Random sampling: ```PotreeConverter.exe <input> -o <outputDir> -m random```
+    * Optionally specify when octree nodes are split: ```--max-points-per-node <number>```, from 1000 to 300000. The default is 10000 for Potree and 50000 for COPC, because LAZ compresses larger nodes better. Nodes with children may contain more points than this.
+    * Temporary chunks are compressed with LAZ by default. ```--compress-chunks NONE``` disables compression, which is faster on fast SSDs but needs several times more temporary disk space. ```--compress-chunks BROTLI``` is also available.
 
 ## COPC
 

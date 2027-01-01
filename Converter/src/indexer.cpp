@@ -5,6 +5,7 @@
 #include <print>
 #include <format>
 
+#include "LazPointCodec.h"
 #include "indexer.h"
 
 #include "Attributes.h"
@@ -148,6 +149,7 @@ namespace indexer{
 			string strID = stringReplace(filename, "chunk_", "");
 			strID = stringReplace(strID, ".bin", "");
 			strID = stringReplace(strID, ".br", "");
+			strID = stringReplace(strID, ".laz", "");
 
 			return strID;
 		};
@@ -1280,6 +1282,9 @@ void doIndexing(string targetDir, State& state, Options& options, Sampler& sampl
 		// LAZ needs larger nodes for good compression. This is also the default chunk size of LAZ files.
 		indexer.maxPointsPerNode = 50'000;
 	}
+	if(options.maxPointsPerNode > 0){
+		indexer.maxPointsPerNode = options.maxPointsPerNode;
+	}
 	indexer.writer = OutputWriter::create(&indexer);
 
 	auto onNodeCompleted = [&indexer](Node* node) {
@@ -1343,6 +1348,8 @@ void doIndexing(string targetDir, State& state, Options& options, Sampler& sampl
 		
 		if(iEndsWith(chunk->file, "bin")){
 			pointBuffer = readBinaryFile(chunk->file);
+		}else if(iEndsWith(chunk->file, ".laz")){
+			pointBuffer = LazPointCodec(attributes).loadFile(chunk->file);
 		}else if(iEndsWith(chunk->file, "br")){
 			shared_ptr<Buffer> compressed = readBinaryFile(chunk->file);
 
