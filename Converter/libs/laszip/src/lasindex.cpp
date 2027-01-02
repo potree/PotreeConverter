@@ -9,15 +9,15 @@
 
   PROGRAMMERS:
 
-    martin.isenburg@rapidlasso.com  -  http://rapidlasso.com
+    info@rapidlasso.de  -  https://rapidlasso.de
 
   COPYRIGHT:
 
-    (c) 2011-2017, martin isenburg, rapidlasso - fast tools to catch reality
+    (c) 2007-2022, rapidlasso GmbH - fast tools to catch reality
 
     This is free software; you can redistribute and/or modify it under the
-    terms of the GNU Lesser General Licence as published by the Free Software
-    Foundation. See the LICENSE.txt file for more information.
+    terms of the Apache Public License 2.0 published by the Apache Software
+    Foundation. See the COPYING file for more information.
 
     This software is distributed WITHOUT ANY WARRANTY and without even the
     implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unordered_map>
 
 #include "lasquadtree.hpp"
 #include "lasinterval.hpp"
@@ -43,34 +44,10 @@
 #endif
 #include "bytestreamin_file.hpp"
 #include "bytestreamout_file.hpp"
+#include "lasmessage.hpp"
+#include "mydefs.hpp"
 
-#ifdef UNORDERED
-   // Figure out whether <unordered_map> is in tr1
-#  ifdef __has_include
-#    if __has_include(<unordered_map>)
-#     include <unordered_map>
-      using namespace std;
-#     define UNORDERED_FOUND
-#    endif
-#  endif
-#  ifdef HAVE_UNORDERED_MAP
-#     include <unordered_map>
-      using namespace std;
-#  elif defined(UNORDERED_FOUND)
-#    include <tr1/unordered_map>
-    using namespace std;
-    using namespace tr1;
-#  endif
-typedef unordered_map<I32,U32> my_cell_hash;
-#elif defined(LZ_WIN32_VC6)
-#include <hash_map>
-using namespace std;
-typedef hash_map<I32,U32> my_cell_hash;
-#else
-#include <unordered_map>
-using namespace std;
-typedef unordered_map<I32, U32> my_cell_hash;
-#endif
+typedef std::unordered_map<I32, U64> my_cell_hash;
 
 LASindex::LASindex()
 {
@@ -98,19 +75,17 @@ void LASindex::prepare(LASquadtree* spatial, I32 threshold)
   this->interval = new LASinterval(threshold);
 }
 
-BOOL LASindex::add(const F64 x, const F64 y, const U32 p_index)
+BOOL LASindex::add(const F64 x, const F64 y, const U64 p_index)
 {
   I32 cell = spatial->get_cell_index(x, y);
   return interval->add(p_index, cell);
 }
 
-void LASindex::complete(U32 minimum_points, I32 maximum_intervals, const BOOL verbose)
+void LASindex::complete(U32 minimum_points, I32 maximum_intervals)
 {
-  if (verbose)
-  {
-    fprintf(stderr,"before complete %d %d\n", minimum_points, maximum_intervals);
-    print(FALSE);
-  }
+  LASMessage(LAS_VERBOSE, "before complete %u %d", minimum_points, maximum_intervals);
+  if (get_message_log_level() <= LAS_VERBOSE)
+    print();
   if (minimum_points)
   {
     I32 hash1 = 0;
@@ -127,7 +102,8 @@ void LASindex::complete(U32 minimum_points, I32 maximum_intervals, const BOOL ve
       cell_hash[hash2].clear();
       // coarsen if a coarser cell will still have fewer than minimum_points (and points in all subcells)
       BOOL coarsened = FALSE;
-      U32 i, full;
+      U32 i;
+      U64 full;
       I32 coarser_index;
       U32 num_indices;
       U32 num_filled;
@@ -178,11 +154,9 @@ void LASindex::complete(U32 minimum_points, I32 maximum_intervals, const BOOL ve
     {
       spatial->manage_cell(interval->index);
     }
-    if (verbose)
-    {
-      fprintf(stderr,"after minimum_points %d\n", minimum_points);
-      print(FALSE);
-    }
+    LASMessage(LAS_VERBOSE, "after minimum_points %d", minimum_points);
+    if (get_message_log_level() <= LAS_VERBOSE)
+      print();
   }
   if (maximum_intervals < 0)
   {
@@ -190,22 +164,20 @@ void LASindex::complete(U32 minimum_points, I32 maximum_intervals, const BOOL ve
   }
   if (maximum_intervals)
   {
-    interval->merge_intervals(maximum_intervals, verbose);
-    if (verbose)
-    {
-      fprintf(stderr,"after maximum_intervals %d\n", maximum_intervals);
-      print(FALSE);
-    }
+    interval->merge_intervals(maximum_intervals);
+    LASMessage(LAS_VERBOSE, "after maximum_intervals %d", maximum_intervals);
+    if (get_message_log_level() <= LAS_VERBOSE)
+      print();
   }
 }
 
-void LASindex::print(BOOL verbose)
+void LASindex::print()
 {
   U32 total_cells = 0;
-  U32 total_full = 0;
-  U32 total_total = 0;
+  U64 total_full = 0;
+  U64 total_total = 0;
   U32 total_intervals = 0;
-  U32 total_check;
+  U64 total_check;
   U32 intervals;
   interval->get_cells();
   while (interval->has_cells())
@@ -219,15 +191,15 @@ void LASindex::print(BOOL verbose)
     }
     if (total_check != interval->total)
     {
-      fprintf(stderr,"ERROR: total_check %d != interval->total %d\n", total_check, interval->total);
+      LASMessage(LAS_VERBOSE, "total_check %llu != interval->total %llu", total_check, interval->total);
     }
-    if (verbose) fprintf(stderr,"cell %d intervals %d full %d total %d (%.2f)\n", interval->index, intervals, interval->full, interval->total, 100.0f*interval->full/interval->total);
+    LASMessage(LAS_VERY_VERBOSE, "cell %d intervals %u full %llu total %llu (%.2f)", interval->index, intervals, interval->full, interval->total, 100.0f*interval->full/interval->total);
     total_cells++;
     total_full += interval->full;
     total_total += interval->total;
     total_intervals += intervals;
   }
-  if (verbose) fprintf(stderr,"total cells/intervals %d/%d full %d (%.2f)\n", total_cells, total_intervals, total_full, 100.0f*total_full/total_total);
+  LASMessage(LAS_VERY_VERBOSE, "total cells/intervals %u/%u full %llu (%.2f)", total_cells, total_intervals, total_full, 100.0f*total_full/total_total);
 }
 
 LASquadtree* LASindex::get_spatial() const
@@ -244,7 +216,7 @@ BOOL LASindex::intersect_rectangle(const F64 r_min_x, const F64 r_min_y, const F
 {
   have_interval = FALSE;
   cells = spatial->intersect_rectangle(r_min_x, r_min_y, r_max_x, r_max_y);
-//  fprintf(stderr,"%d cells of %g/%g %g/%g intersect rect %g/%g %g/%g\n", num_cells, spatial->get_min_x(), spatial->get_min_y(), spatial->get_max_x(), spatial->get_max_y(), r_min_x, r_min_y, r_max_x, r_max_y);
+//  LASMessage(LAS_VERBOSE, "%d cells of %g/%g %g/%g intersect rect %g/%g %g/%g", num_cells, spatial->get_min_x(), spatial->get_min_y(), spatial->get_max_x(), spatial->get_max_y(), r_min_x, r_min_y, r_max_x, r_max_y);
   if (cells)
     return merge_intervals();
   return FALSE;
@@ -254,7 +226,7 @@ BOOL LASindex::intersect_tile(const F32 ll_x, const F32 ll_y, const F32 size)
 {
   have_interval = FALSE;
   cells = spatial->intersect_tile(ll_x, ll_y, size);
-//  fprintf(stderr,"%d cells of %g/%g %g/%g intersect tile %g/%g/%g\n", num_cells, spatial->get_min_x(), spatial->get_min_y(), spatial->get_max_x(), spatial->get_max_y(), ll_x, ll_y, size);
+//  LASMessage(LAS_VERBOSE, "%d cells of %g/%g %g/%g intersect tile %g/%g/%g", num_cells, spatial->get_min_x(), spatial->get_min_y(), spatial->get_max_x(), spatial->get_max_y(), ll_x, ll_y, size);
   if (cells)
     return merge_intervals();
   return FALSE;
@@ -264,7 +236,7 @@ BOOL LASindex::intersect_circle(const F64 center_x, const F64 center_y, const F6
 {
   have_interval = FALSE;
   cells = spatial->intersect_circle(center_x, center_y, radius);
-//  fprintf(stderr,"%d cells of %g/%g %g/%g intersect circle %g/%g/%g\n", num_cells, spatial->get_min_x(), spatial->get_min_y(), spatial->get_max_x(), spatial->get_max_y(), center_x, center_y, radius);
+//  LASMessage(LAS_VERBOSE, "%d cells of %g/%g %g/%g intersect circle %g/%g/%g", num_cells, spatial->get_min_x(), spatial->get_min_y(), spatial->get_max_x(), spatial->get_max_y(), center_x, center_y, radius);
   if (cells)
     return merge_intervals();
   return FALSE;
@@ -294,7 +266,7 @@ BOOL LASindex::read(FILE* file)
 {
   if (file == 0) return FALSE;
   ByteStreamIn* stream;
-  if (IS_LITTLE_ENDIAN())
+  if (Endian::IS_LITTLE_ENDIAN)
     stream = new ByteStreamInFileLE(file);
   else
     stream = new ByteStreamInFileBE(file);
@@ -311,7 +283,7 @@ BOOL LASindex::write(FILE* file) const
 {
   if (file == 0) return FALSE;
   ByteStreamOut* stream;
-  if (IS_LITTLE_ENDIAN())
+  if (Endian::IS_LITTLE_ENDIAN)
     stream = new ByteStreamOutFileLE(file);
   else
     stream = new ByteStreamOutFileBE(file);
@@ -326,44 +298,25 @@ BOOL LASindex::write(FILE* file) const
 
 BOOL LASindex::read(const char* file_name)
 {
-  if (file_name == 0) return FALSE;
-  char* name = LASCopyString(file_name);
-  if (strstr(file_name, ".las") || strstr(file_name, ".laz"))
-  {
-    name[strlen(name)-1] = 'x';
+  FILE* file;
+  std::string fn = std::string(file_name);
+  if (fn.empty()) return FALSE;
+  if (fn.length() <= 4) {
+    laserror("lasindex: file name invalid: '%s'", fn.c_str());
   }
-  else if (strstr(file_name, ".LAS") || strstr(file_name, ".LAZ"))
-  {
-    name[strlen(name)-1] = 'X';
-  }
-  else
-  {
-    name[strlen(name)-3] = 'l';
-    name[strlen(name)-2] = 'a';
-    name[strlen(name)-1] = 'x';
-  }
-#ifdef _MSC_VER
-  wchar_t* utf16_name = UTF8toUTF16(name);
-  FILE* file = _wfopen(utf16_name, L"rb");
-  delete [] utf16_name;
-#else
-  FILE* file = fopen(name, "rb");
-#endif
-  if (file == 0)
-  {
-    free(name);
+  fn = FileExtSet(fn, ".lax");
+  file = LASfopen(fn.c_str(), "rb");
+  if (file == 0) {
     return FALSE;
   }
-  if (!read(file))
-  {
-    fprintf(stderr,"ERROR (LASindex): cannot read '%s'\n", name);
+  else if (!read(file)) {
+    laserror("(LASindex): cannot read '%s'", fn.c_str());
     fclose(file);
-    free(name);
     return FALSE;
+  } else {
+    fclose(file);
+    return TRUE;
   }
-  fclose(file);
-  free(name);
-  return TRUE;
 }
 
 BOOL LASindex::append(const char* file_name) const
@@ -379,21 +332,28 @@ BOOL LASindex::append(const char* file_name) const
 
   LASreader* lasreader = lasreadopener.open(file_name);
   if (lasreader == 0) return FALSE;
-  if (lasreader->header.laszip == 0) return FALSE;
+  if (lasreader->header.laszip == 0)
+  {
+    lasreader->close();
+    delete lasreader;
+    return FALSE;
+  }
 
   // close reader
 
   lasreader->close();
 
-#ifdef _MSC_VER
-  wchar_t* utf16_file_name = UTF8toUTF16(file_name);
-  FILE* file = _wfopen(utf16_file_name, L"rb");
-  delete [] utf16_file_name;
-#else
-  FILE* file = fopen(file_name, "rb");
-#endif
+  FILE* file = LASfopen(file_name, "rb");
+
+  if (file == 0)
+  {
+    laserror("(LASindex): cannot open file '%s' for read", file_name);
+    delete lasreader;
+    return FALSE;
+  }
+
   ByteStreamIn* bytestreamin = 0;
-  if (IS_LITTLE_ENDIAN())
+  if (Endian::IS_LITTLE_ENDIAN)
     bytestreamin = new ByteStreamInFileLE(file);
   else
     bytestreamin = new ByteStreamInFileBE(file);
@@ -415,17 +375,20 @@ BOOL LASindex::append(const char* file_name) const
 
     // find LASzip VLR
 
-    I64 total = lasreader->header.header_size + 2;
+    I64 total_tmp = lasreader->header.header_size + 2;
     U32 number_of_variable_length_records = lasreader->header.number_of_variable_length_records + 1 + (lasreader->header.vlr_lastiling != 0) + (lasreader->header.vlr_lasoriginal != 0);
 
     for (U32 u = 0; u < number_of_variable_length_records; u++)
     {
-      bytestreamin->seek(total);
+      bytestreamin->seek(total_tmp);
 
-      CHAR user_id[16];
+      CHAR user_id[LAS_VLR_USER_ID_CHAR_LEN];
       try { bytestreamin->getBytes((U8*)user_id, 16); } catch(...)
       {
-        fprintf(stderr,"ERROR: reading header.vlrs[%d].user_id\n", u);
+        laserror("reading header.vlrs[%d].user_id", u);
+        delete bytestreamin;
+        fclose(file);
+        delete lasreader;
         return FALSE;
       }
       if (strcmp(user_id, "laszip encoded") == 0)
@@ -436,16 +399,22 @@ BOOL LASindex::append(const char* file_name) const
       U16 record_id;
       try { bytestreamin->get16bitsLE((U8*)&record_id); } catch(...)
       {
-        fprintf(stderr,"ERROR: reading header.vlrs[%d].record_id\n", u);
+        laserror("reading header.vlrs[%d].record_id", u);
+        delete bytestreamin;
+        fclose(file);
+        delete lasreader;
         return FALSE;
       }
       U16 record_length_after_header;
       try { bytestreamin->get16bitsLE((U8*)&record_length_after_header); } catch(...)
       {
-        fprintf(stderr,"ERROR: reading header.vlrs[%d].record_length_after_header\n", u);
+        laserror("reading header.vlrs[%d].record_length_after_header", u);
+        delete bytestreamin;
+        fclose(file);
+        delete lasreader;
         return FALSE;
       }
-      total += (54 + record_length_after_header);
+      total_tmp += (54 + record_length_after_header);
     }
 
     if (number_of_special_evlrs == -1) return FALSE;
@@ -455,23 +424,25 @@ BOOL LASindex::append(const char* file_name) const
   fclose(file);
 
   ByteStreamOut* bytestreamout;
-#ifdef _MSC_VER
-  utf16_file_name = UTF8toUTF16(file_name);
-  file = _wfopen(utf16_file_name, L"rb+");
-  delete [] utf16_file_name;
-#else
-  file = fopen(file_name, "rb+");
-#endif
-  if (IS_LITTLE_ENDIAN())
+  file = LASfopen(file_name, "rb+");
+
+  if (file == 0)
+  {
+    laserror("(LASindex): cannot open file '%s' for append", file_name);
+    delete lasreader;
+    return FALSE;
+  }
+
+  if (Endian::IS_LITTLE_ENDIAN)
     bytestreamout = new ByteStreamOutFileLE(file);
   else
     bytestreamout = new ByteStreamOutFileBE(file);
   bytestreamout->seek(offset_to_special_evlrs);
 
   LASevlr lax_evlr;
-  sprintf(lax_evlr.user_id, "LAStools");
+  snprintf(lax_evlr.user_id, sizeof(lax_evlr.user_id), "LAStools");
   lax_evlr.record_id = 30;
-  sprintf(lax_evlr.description, "LAX spatial indexing (LASindex)");
+  snprintf(lax_evlr.description, sizeof(lax_evlr.description), "LAX spatial indexing (LASindex)");
 
   bytestreamout->put16bitsLE((const U8*)&(lax_evlr.reserved));
   bytestreamout->putBytes((const U8*)lax_evlr.user_id, 16);
@@ -481,7 +452,7 @@ BOOL LASindex::append(const char* file_name) const
 
   if (!write(bytestreamout))
   {
-    fprintf(stderr,"ERROR (LASindex): cannot append LAX to '%s'\n", file_name);
+    laserror("(LASindex): cannot append LAX to '%s'", file_name);
     delete bytestreamout;
     fclose(file);
     delete lasreader;
@@ -519,45 +490,25 @@ BOOL LASindex::append(const char* file_name) const
 
 BOOL LASindex::write(const char* file_name) const
 {
-  if (file_name == 0) return FALSE;
-  char* name = LASCopyString(file_name);
-  if (strstr(file_name, ".las") || strstr(file_name, ".laz"))
-  {
-    name[strlen(name)-1] = 'x';
+  FILE* file;
+  std::string fn = std::string(file_name);
+  if (fn.empty()) return FALSE;
+  if (fn.length() <= 4) {
+    laserror("lasindex: file name invalid: '%s'", fn.c_str());
   }
-  else if (strstr(file_name, ".LAS") || strstr(file_name, ".LAZ"))
-  {
-    name[strlen(name)-1] = 'X';
-  }
-  else
-  {
-    name[strlen(name)-3] = 'l';
-    name[strlen(name)-2] = 'a';
-    name[strlen(name)-1] = 'x';
-  }
-#ifdef _MSC_VER
-  wchar_t* utf16_name = UTF8toUTF16(name);
-  FILE* file = _wfopen(utf16_name, L"wb");
-  delete [] utf16_name;
-#else
-  FILE* file = fopen(name, "wb");
-#endif
-  if (file == 0)
-  {
-    fprintf(stderr,"ERROR (LASindex): cannot open '%s' for write\n", name);
-    free(name);
+  fn = FileExtSet(fn, ".lax");
+  file = LASfopen(fn.c_str(), "wb");
+  if (file == 0) {
+    laserror("(LASindex): cannot open file '%s' for write", fn.c_str());
     return FALSE;
-  }
-  if (!write(file))
-  {
-    fprintf(stderr,"ERROR (LASindex): cannot write '%s'\n", name);
+  } else if (!write(file)) {
+    laserror("(LASindex): cannot write '%s'", fn.c_str());
     fclose(file);
-    free(name);
     return FALSE;
+  } else {
+    fclose(file);
+    return TRUE;
   }
-  fclose(file);
-  free(name);
-  return TRUE;
 }
 
 BOOL LASindex::read(ByteStreamIn* stream)
@@ -575,39 +526,43 @@ BOOL LASindex::read(ByteStreamIn* stream)
   char signature[4];
   try { stream->getBytes((U8*)signature, 4); } catch (...)
   {
-    fprintf(stderr,"ERROR (LASindex): reading signature\n");
+    laserror("(LASindex): reading signature");
     return FALSE;
   }
   if (strncmp(signature, "LASX", 4) != 0)
   {
-    fprintf(stderr,"ERROR (LASindex): wrong signature %4s instead of 'LASX'\n", signature);
+    laserror("(LASindex): wrong signature %4s instead of 'LASX'", signature);
     return FALSE;
   }
   U32 version;
   try { stream->get32bitsLE((U8*)&version); } catch (...)
   {
-    fprintf(stderr,"ERROR (LASindex): reading version\n");
+    laserror("(LASindex): reading version");
     return FALSE;
   }
   // read spatial quadtree
   spatial = new LASquadtree();
   if (!spatial->read(stream))
   {
-    fprintf(stderr,"ERROR (LASindex): cannot read LASspatial (LASquadtree)\n");
+    laserror("(LASindex): cannot read LASspatial (LASquadtree)");
     return FALSE;
   }
   // read interval
   interval = new LASinterval();
   if (!interval->read(stream))
   {
-    fprintf(stderr,"ERROR (LASindex): reading LASinterval\n");
+    laserror("(LASindex): reading LASinterval");
     return FALSE;
   }
   // tell spatial about the existing cells
   interval->get_cells();
   while (interval->has_cells())
   {
-    spatial->manage_cell(interval->index);
+    if (!spatial->manage_cell((U32)interval->index))
+    {
+      laserror("(LASindex): cannot manage cell %d", interval->index);
+      return FALSE;
+    }
   }
   return TRUE;
 }
@@ -616,28 +571,32 @@ BOOL LASindex::write(ByteStreamOut* stream) const
 {
   if (!stream->putBytes((const U8*)"LASX", 4))
   {
-    fprintf(stderr,"ERROR (LASindex): writing signature\n");
+    laserror("(LASindex): writing signature");
     return FALSE;
   }
   U32 version = 0;
   if (!stream->put32bitsLE((const U8*)&version))
   {
-    fprintf(stderr,"ERROR (LASindex): writing version\n");
+    laserror("(LASindex): writing version");
     return FALSE;
   }
   // write spatial quadtree
   if (!spatial->write(stream))
   {
-    fprintf(stderr,"ERROR (LASindex): cannot write LASspatial (LASquadtree)\n");
+    laserror("(LASindex): cannot write LASspatial (LASquadtree)");
     return FALSE;
   }
   // write interval
   if (!interval->write(stream))
   {
-    fprintf(stderr,"ERROR (LASindex): writing LASinterval\n");
+    laserror("(LASindex): writing LASinterval");
     return FALSE;
   }
   return TRUE;
+}
+
+BOOL LASindex::uses_64bit_intervals() const {
+  return interval && interval->get_version() >= 1;
 }
 
 // seek to next interval point
@@ -648,10 +607,10 @@ BOOL LASindex::seek_next(LASreadPoint* reader, I64 &p_count)
   if (!have_interval)
   {
     if (!has_intervals()) return FALSE;
-    reader->seek((U32)p_count, start);
+    reader->seek(p_count, start);
     p_count = start;
   }
-  if (p_count == end)
+  if ((U64)p_count == end)
   {
     have_interval = FALSE;
   }
@@ -665,7 +624,7 @@ BOOL LASindex::seek_next(LASreader* lasreader)
     if (!has_intervals()) return FALSE;
     lasreader->seek(start);
   }
-  if (lasreader->p_count == end)
+  if (lasreader->p_idx == end)
   {
     have_interval = FALSE;
   }
@@ -687,7 +646,7 @@ BOOL LASindex::merge_intervals()
         used_cells++;
       }
     }
-//    fprintf(stderr,"LASindex: used %d cells of total %d\n", used_cells, interval->get_number_cells());
+//    LASMessage(LAS_VERBOSE, "(LASindex): used %d cells of total %d", used_cells, interval->get_number_cells());
     if (used_cells)
     {
       BOOL r = interval->merge();

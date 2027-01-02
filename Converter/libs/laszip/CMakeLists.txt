@@ -14,7 +14,7 @@ set(ROOT_DIR "${PROJECT_SOURCE_DIR}")
 
 # the next line is the ONLY place in the entire laszip system where
 # the version info is hard-coded
-set(LASZIP_API_VERSION_STRING "3.4.1" CACHE STRING "LASzip version" FORCE)
+set(LASZIP_API_VERSION_STRING "3.5.1" CACHE STRING "LASzip version" FORCE)
 set(LASZIP_API_VERSION ${LASZIP_API_VERSION_MAJOR}.${LASZIP_API_VERSION_MINOR}.${LASZIP_API_VERSION_PATCH})
 
 file(GLOB source_files
@@ -30,12 +30,15 @@ list(FILTER source_files EXCLUDE REGEX ".*dll/demzip_api.c$")
 list(FILTER source_files EXCLUDE REGEX ".*dll/demzip_api.h$")
 list(FILTER source_files EXCLUDE REGEX ".*dll/laszip_api.h$")
 list(FILTER source_files EXCLUDE REGEX ".*dll/laszip_api.c$")
+# old C++ wrappers, unused here and not part of upstream's own build either
+list(FILTER source_files EXCLUDE REGEX ".*src/las(un)?zipper.cpp$")
 
 #message("${source_files}") 
 
 
 add_library(laszip SHARED ${source_files})
 target_include_directories(laszip PRIVATE 
+	./
 	./dll
 	./src
 	../

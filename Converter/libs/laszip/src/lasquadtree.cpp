@@ -9,15 +9,15 @@
   
   PROGRAMMERS:
 
-    martin.isenburg@rapidlasso.com  -  http://rapidlasso.com
+    info@rapidlasso.de  -  https://rapidlasso.de
 
   COPYRIGHT:
 
-    (c) 2007-2015, martin isenburg, rapidlasso - fast tools to catch reality
+    (c) 2007-2022, rapidlasso GmbH - fast tools to catch reality
 
     This is free software; you can redistribute and/or modify it under the
-    terms of the GNU Lesser General Licence as published by the Free Software
-    Foundation. See the LICENSE.txt file for more information.
+    terms of the Apache Public License 2.0 published by the Apache Software
+    Foundation. See the COPYING file for more information.
 
     This software is distributed WITHOUT ANY WARRANTY and without even the
     implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
@@ -29,6 +29,7 @@
 ===============================================================================
 */
 #include "lasquadtree.hpp"
+#include "lasmessage.hpp"
 
 #include "bytestreamin.hpp"
 #include "bytestreamout.hpp"
@@ -38,9 +39,9 @@
 #include <string.h>
 
 #include <vector>
-using namespace std;
 
-typedef vector<I32> my_cell_vector;
+
+typedef std::vector<I32> my_cell_vector;
 
 /*
 
@@ -448,8 +449,8 @@ U32 LASquadtree::get_level_index(U32 cell_index) const
 // returns the level the cell index
 U32 LASquadtree::get_level(U32 cell_index) const
 {
-  int level = 0;
-  while (cell_index >= level_offset[level+1]) level++;
+  U32 level = 0;
+  while ((level < 15) && (cell_index >= level_offset[level+1])) level++;
   return level;
 }
 
@@ -503,7 +504,7 @@ void LASquadtree::raster_occupancy(BOOL(*does_cell_exist)(I32), U32* data, U32 m
   U32 adaptive_pos = cell_index/32;
   U32 adaptive_bit = ((U32)1) << (cell_index%32);
   // have we reached a leaf
-  if (adaptive[adaptive_pos] & adaptive_bit) // interior node
+  if ((adaptive_pos < adaptive_alloc) && (adaptive[adaptive_pos] & adaptive_bit)) // interior node
   {
     if (level < stop_level) // do we need to continue
     {
@@ -589,80 +590,90 @@ BOOL LASquadtree::read(ByteStreamIn* stream)
   char signature[4];
   try { stream->getBytes((U8*)signature, 4); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading LASspatial signature\n");
+    laserror("(LASquadtree): reading LASspatial signature");
     return FALSE;
   }
   if (strncmp(signature, "LASS", 4) != 0)
   {
-    fprintf(stderr,"ERROR (LASquadtree): wrong LASspatial signature %4s instead of 'LASS'\n", signature);
+    laserror("(LASquadtree): wrong LASspatial signature %4s instead of 'LASS'", signature);
     return FALSE;
   }
   U32 type;
   try { stream->getBytes((U8*)&type, 4); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading LASspatial type\n");
+    laserror("(LASquadtree): reading LASspatial type");
     return 0;
   }
   if (type != LAS_SPATIAL_QUAD_TREE)
   {
-    fprintf(stderr,"ERROR (LASquadtree): unknown LASspatial type %u\n", type);
+    laserror("(LASquadtree): unknown LASspatial type %u", type);
     return 0;
   }
   try { stream->getBytes((U8*)signature, 4); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading signature\n");
+    laserror("(LASquadtree): reading signature");
     return FALSE;
   }
   if (strncmp(signature, "LASQ", 4) != 0)
   {
-//    fprintf(stderr,"ERROR (LASquadtree): wrong signature %4s instead of 'LASV'\n", signature);
+//    laserror("(LASquadtree): wrong signature %4s instead of 'LASV'", signature);
 //    return FALSE;
     levels = ((U32*)signature)[0];
+    if (levels > 15)
+    {
+      laserror("(LASquadtree): levels %u out of range (max 15)", levels);
+      return FALSE;
+    }
   }
   else
   {
     U32 version;
     try { stream->get32bitsLE((U8*)&version); } catch(...)
     {
-      fprintf(stderr,"ERROR (LASquadtree): reading version\n");
+      laserror("(LASquadtree): reading version");
       return FALSE;
     }
     try { stream->get32bitsLE((U8*)&levels); } catch(...)
     {
-      fprintf(stderr,"ERROR (LASquadtree): reading levels\n");
+      laserror("(LASquadtree): reading levels");
+      return FALSE;
+    }
+    if (levels > 15)
+    {
+      laserror("(LASquadtree): levels %u out of range (max 15)", levels);
       return FALSE;
     }
   }
   U32 level_index;
   try { stream->get32bitsLE((U8*)&level_index); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading level_index\n");
+    laserror("(LASquadtree): reading level_index");
     return FALSE;
   }
   U32 implicit_levels;
   try { stream->get32bitsLE((U8*)&implicit_levels); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading implicit_levels\n");
+    laserror("(LASquadtree): reading implicit_levels");
     return FALSE;
   }
   try { stream->get32bitsLE((U8*)&min_x); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading min_x\n");
+    laserror("(LASquadtree): reading min_x");
     return FALSE;
   }
   try { stream->get32bitsLE((U8*)&max_x); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading max_x\n");
+    laserror("(LASquadtree): reading max_x");
     return FALSE;
   }
   try { stream->get32bitsLE((U8*)&min_y); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading min_y\n");
+    laserror("(LASquadtree): reading min_y");
     return FALSE;
   }
   try { stream->get32bitsLE((U8*)&max_y); } catch(...)
   {
-    fprintf(stderr,"ERROR (LASquadtree): reading max_y\n");
+    laserror("(LASquadtree): reading max_y");
     return FALSE;
   }
   return TRUE;
@@ -682,65 +693,65 @@ BOOL LASquadtree::write(ByteStreamOut* stream) const
 
   if (!stream->putBytes((const U8*)"LASS", 4))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing LASspatial signature\n");
+    laserror("(LASquadtree): writing LASspatial signature");
     return FALSE;
   }
 
   U32 type = LAS_SPATIAL_QUAD_TREE;
   if (!stream->put32bitsLE((U8*)&type))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing LASspatial type %u\n", type);
+    laserror("(LASquadtree): writing LASspatial type %u", type);
     return FALSE;
   }
 
   if (!stream->putBytes((const U8*)"LASQ", 4))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing signature\n");
+    laserror("(LASquadtree): writing signature");
     return FALSE;
   }
 
   U32 version = 0;
   if (!stream->put32bitsLE((const U8*)&version))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing version\n");
+    laserror("(LASquadtree): writing version");
     return FALSE;
   }
 
   if (!stream->put32bitsLE((const U8*)&levels))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing levels %u\n", levels);
+    laserror("(LASquadtree): writing levels %u", levels);
     return FALSE;
   }
   U32 level_index = 0;
   if (!stream->put32bitsLE((const U8*)&level_index))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing level_index %u\n", level_index);
+    laserror("(LASquadtree): writing level_index %u", level_index);
     return FALSE;
   }
   U32 implicit_levels = 0;
   if (!stream->put32bitsLE((const U8*)&implicit_levels))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing implicit_levels %u\n", implicit_levels);
+    laserror("(LASquadtree): writing implicit_levels %u", implicit_levels);
     return FALSE;
   }
   if (!stream->put32bitsLE((const U8*)&min_x))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing min_x %g\n", min_x);
+    laserror("(LASquadtree): writing min_x %g", min_x);
     return FALSE;
   }
   if (!stream->put32bitsLE((const U8*)&max_x))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing max_x %g\n", max_x);
+    laserror("(LASquadtree): writing max_x %g", max_x);
     return FALSE;
   }
   if (!stream->put32bitsLE((const U8*)&min_y))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing min_y %g\n", min_y);
+    laserror("(LASquadtree): writing min_y %g", min_y);
     return FALSE;
   }
   if (!stream->put32bitsLE((const U8*)&max_y))
   {
-    fprintf(stderr,"ERROR (LASquadtree): writing max_y %g\n", max_y);
+    laserror("(LASquadtree): writing max_y %g", max_y);
     return FALSE;
   }
   return TRUE;
@@ -749,21 +760,37 @@ BOOL LASquadtree::write(ByteStreamOut* stream) const
 // create or finalize the cell (in the spatial hierarchy) 
 BOOL LASquadtree::manage_cell(const U32 cell_index, const BOOL finalize)
 {
+  U32 max_cell_index = (sub_level ? level_offset[16] - 1 : get_max_cell_index());
+  if (cell_index > max_cell_index)
+  {
+    laserror("(LASquadtree): cell index %u out of range (max %u)", cell_index, max_cell_index);
+    return FALSE;
+  }
   U32 adaptive_pos = cell_index/32;
   U32 adaptive_bit = ((U32)1) << (cell_index%32);
   if (adaptive_pos >= adaptive_alloc)
   {
     if (adaptive)
     {
-      adaptive = (U32*)realloc(adaptive, adaptive_pos*2*sizeof(U32));
-      for (U32 i = adaptive_alloc; i < adaptive_pos*2; i++) adaptive[i] = 0;
-      adaptive_alloc = adaptive_pos*2;
+      size_t n_pos = (size_t)adaptive_pos * 2;
+      if (!try_realloc_las(adaptive, n_pos * sizeof(U32)))
+      {
+        laserror("(LASquadtree): cannot reallocate %u adaptive entries", (U32)n_pos);
+        return FALSE;
+      }
+      for (size_t i = adaptive_alloc; i < n_pos; i++) adaptive[i] = 0;
+      adaptive_alloc = n_pos;
     }
     else
     {
-      adaptive = (U32*)malloc((adaptive_pos+1)*sizeof(U32));
-      for (U32 i = adaptive_alloc; i <= adaptive_pos; i++) adaptive[i] = 0;
-      adaptive_alloc = adaptive_pos+1;
+      adaptive = (U32*)malloc_las(((size_t)adaptive_pos + 1) * sizeof(U32));
+      if (adaptive == 0)
+      {
+        laserror("(LASquadtree): cannot allocate %u adaptive entries", adaptive_pos + 1);
+        return FALSE;
+      }
+      for (size_t i = adaptive_alloc; i <= adaptive_pos; i++) adaptive[i] = 0;
+      adaptive_alloc = (size_t)adaptive_pos + 1;
     }
   }
   adaptive[adaptive_pos] &= ~adaptive_bit;
@@ -777,6 +804,7 @@ BOOL LASquadtree::manage_cell(const U32 cell_index, const BOOL finalize)
     index = get_cell_index(level_index, level);
     adaptive_pos = index/32;
     adaptive_bit = ((U32)1) << (index%32);
+    if (adaptive_pos >= adaptive_alloc) break;
     if (adaptive[adaptive_pos] & adaptive_bit) break;
     adaptive[adaptive_pos] |= adaptive_bit;
   }
@@ -986,7 +1014,7 @@ void LASquadtree::intersect_rectangle_with_cells_adaptive(const F64 r_min_x, con
   U32 cell_index = get_cell_index(level_index, level);
   U32 adaptive_pos = cell_index/32;
   U32 adaptive_bit = ((U32)1) << (cell_index%32);
-  if ((level < levels) && (adaptive[adaptive_pos] & adaptive_bit))
+  if ((level < levels) && (adaptive_pos < adaptive_alloc) && (adaptive[adaptive_pos] & adaptive_bit))
   {
     level++;
     level_index <<= 2;
@@ -1155,7 +1183,7 @@ void LASquadtree::intersect_tile_with_cells_adaptive(const F32 ll_x, const F32 l
   U32 cell_index = get_cell_index(level_index, level);
   U32 adaptive_pos = cell_index/32;
   U32 adaptive_bit = ((U32)1) << (cell_index%32);
-  if ((level < levels) && (adaptive[adaptive_pos] & adaptive_bit))
+  if ((level < levels) && (adaptive_pos < adaptive_alloc) && (adaptive[adaptive_pos] & adaptive_bit))
   {
     level++;
     level_index <<= 2;
@@ -1327,7 +1355,7 @@ void LASquadtree::intersect_circle_with_cells_adaptive(const F64 center_x, const
   U32 cell_index = get_cell_index(level_index, level);
   U32 adaptive_pos = cell_index/32;
   U32 adaptive_bit = ((U32)1) << (cell_index%32);
-  if ((level < levels) && (adaptive[adaptive_pos] & adaptive_bit))
+  if ((level < levels) && (adaptive_pos < adaptive_alloc) && (adaptive[adaptive_pos] & adaptive_bit))
   {
     level++;
     level_index <<= 2;
@@ -1512,6 +1540,12 @@ BOOL LASquadtree::has_more_cells()
 
 BOOL LASquadtree::setup(F64 bb_min_x, F64 bb_max_x, F64 bb_min_y, F64 bb_max_y, F32 cell_size)
 {
+  if (cell_size <= 0.0f)
+  {
+    laserror("cell size %g must be positive", cell_size);
+    return FALSE;
+  }
+
   this->cell_size = cell_size;
   this->sub_level = 0;
   this->sub_level_index = 0;
@@ -1532,7 +1566,7 @@ BOOL LASquadtree::setup(F64 bb_min_x, F64 bb_max_x, F64 bb_min_y, F64 bb_max_y, 
 
   if (cells_x == 0 || cells_y == 0)
   {
-    fprintf(stderr, "ERROR: cells_x %d cells_y %d\n", cells_x, cells_y);
+    laserror("cells_x %d cells_y %d", cells_x, cells_y);
     return FALSE;
   }
 
@@ -1563,6 +1597,12 @@ BOOL LASquadtree::setup(F64 bb_min_x, F64 bb_max_x, F64 bb_min_y, F64 bb_max_y, 
 
 BOOL LASquadtree::setup(F64 bb_min_x, F64 bb_max_x, F64 bb_min_y, F64 bb_max_y, F32 cell_size, F32 offset_x, F32 offset_y)
 {
+  if (cell_size <= 0.0f)
+  {
+    laserror("cell size %g must be positive", cell_size);
+    return FALSE;
+  }
+
   this->cell_size = cell_size;
   this->sub_level = 0;
   this->sub_level_index = 0;
@@ -1583,7 +1623,7 @@ BOOL LASquadtree::setup(F64 bb_min_x, F64 bb_max_x, F64 bb_min_y, F64 bb_max_y, 
 
   if (cells_x == 0 || cells_y == 0)
   {
-    fprintf(stderr, "ERROR: cells_x %d cells_y %d\n", cells_x, cells_y);
+    laserror("cells_x %d cells_y %d", cells_x, cells_y);
     return FALSE;
   }
 
@@ -1614,6 +1654,11 @@ BOOL LASquadtree::setup(F64 bb_min_x, F64 bb_max_x, F64 bb_min_y, F64 bb_max_y, 
 
 BOOL LASquadtree::tiling_setup(F32 min_x, F32 max_x, F32 min_y, F32 max_y, U32 levels)
 {
+  if (levels > 15)
+  {
+    laserror("(LASquadtree): levels %u out of range (max 15)", levels);
+    return FALSE;
+  }
   this->min_x = min_x;
   this->max_x = max_x;
   this->min_y = min_y;
@@ -1626,6 +1671,11 @@ BOOL LASquadtree::tiling_setup(F32 min_x, F32 max_x, F32 min_y, F32 max_y, U32 l
 
 BOOL LASquadtree::subtiling_setup(F32 min_x, F32 max_x, F32 min_y, F32 max_y, U32 sub_level, U32 sub_level_index, U32 levels)
 {
+  if ((levels > 15) || (sub_level > 15) || ((sub_level + levels) > 15))
+  {
+    laserror("(LASquadtree): sub_level %u plus levels %u out of range (max 15)", sub_level, levels);
+    return FALSE;
+  }
   this->min_x = min_x;
   this->max_x = max_x;
   this->min_y = min_y;
@@ -1657,11 +1707,12 @@ LASquadtree::LASquadtree()
   sub_level = 0;
   sub_level_index = 0;
   level_offset[0] = 0;
-  for (l = 0; l < 23; l++)
+  for (l = 0; l < 16; l++)
   {
     level_offset[l+1] = level_offset[l] + ((1<<l)*(1<<l));
   }
   current_cells = 0;
+  current_cell = 0;
   adaptive_alloc = 0;
   adaptive = 0;
 }

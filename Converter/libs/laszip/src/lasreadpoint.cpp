@@ -9,14 +9,14 @@
   
   PROGRAMMERS:
 
-    martin.isenburg@rapidlasso.com  -  http://rapidlasso.com
+    info@rapidlasso.de  -  https://rapidlasso.de
 
   COPYRIGHT:
 
-    (c) 2007-2017, martin isenburg, rapidlasso - fast tools to catch reality
+    (c) 2007-2022, rapidlasso GmbH - fast tools to catch reality
 
     This is free software; you can redistribute and/or modify it under the
-    terms of the GNU Lesser General Licence as published by the Free Software
+    terms of the Apache Public License 2.0 published by the Apache Software
     Foundation. See the COPYING file for more information.
 
     This software is distributed WITHOUT ANY WARRANTY and without even the
@@ -32,6 +32,7 @@
 #include "lasreadpoint.hpp"
 
 #include "arithmeticdecoder.hpp"
+#include "lasmessage.hpp"
 #include "lasreaditemraw.hpp"
 #include "lasreaditemcompressed_v1.hpp"
 #include "lasreaditemcompressed_v2.hpp"
@@ -41,6 +42,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits>
+#include <exception>
+
 
 LASreadPoint::LASreadPoint(U32 decompress_selective)
 {
@@ -60,6 +64,7 @@ LASreadPoint::LASreadPoint(U32 decompress_selective)
   tabled_chunks = 0;
   chunk_totals = 0;
   chunk_starts = 0;
+  stream_end = -1;
   // used for selective decompression (new LAS 1.4 point types only)
   this->decompress_selective = decompress_selective;
   // used for seeking
@@ -106,6 +111,10 @@ BOOL LASreadPoint::setup(U32 num_items, const LASitem* items, const LASzip* lasz
     }
     // maybe layered compression for LAS 1.4 
     layered_las14_compression = (laszip->compressor == LASZIP_COMPRESSOR_LAYERED_CHUNKED);
+    if (layered_las14_compression && ((num_items == 0) || (items[0].type != LASitem::POINT14)))
+    {
+      return FALSE;
+    }
   }
  
   // initizalize the readers
@@ -116,26 +125,26 @@ BOOL LASreadPoint::setup(U32 num_items, const LASitem* items, const LASzip* lasz
   chunk_size = U32_MAX;
 
   // always create the raw readers
-  readers_raw = new LASreadItem*[num_readers];
+  readers_raw = new LASreadItem*[num_readers]();
   for (i = 0; i < num_readers; i++)
   {
     switch (items[i].type)
     {
     case LASitem::POINT10:
-      if (IS_LITTLE_ENDIAN())
+      if (Endian::IS_LITTLE_ENDIAN)
         readers_raw[i] = new LASreadItemRaw_POINT10_LE();
       else
         readers_raw[i] = new LASreadItemRaw_POINT10_BE();
       break;
     case LASitem::GPSTIME11:
-      if (IS_LITTLE_ENDIAN())
+      if (Endian::IS_LITTLE_ENDIAN)
         readers_raw[i] = new LASreadItemRaw_GPSTIME11_LE();
       else
         readers_raw[i] = new LASreadItemRaw_GPSTIME11_BE();
        break;
     case LASitem::RGB12:
     case LASitem::RGB14:
-      if (IS_LITTLE_ENDIAN())
+      if (Endian::IS_LITTLE_ENDIAN)
         readers_raw[i] = new LASreadItemRaw_RGB12_LE();
       else
         readers_raw[i] = new LASreadItemRaw_RGB12_BE();
@@ -145,20 +154,20 @@ BOOL LASreadPoint::setup(U32 num_items, const LASitem* items, const LASzip* lasz
       readers_raw[i] = new LASreadItemRaw_BYTE(items[i].size);
       break;
     case LASitem::POINT14:
-      if (IS_LITTLE_ENDIAN())
+      if (Endian::IS_LITTLE_ENDIAN)
         readers_raw[i] = new LASreadItemRaw_POINT14_LE();
       else
         readers_raw[i] = new LASreadItemRaw_POINT14_BE();
       break;
     case LASitem::RGBNIR14:
-      if (IS_LITTLE_ENDIAN())
+      if (Endian::IS_LITTLE_ENDIAN)
         readers_raw[i] = new LASreadItemRaw_RGBNIR14_LE();
       else
         readers_raw[i] = new LASreadItemRaw_RGBNIR14_BE();
       break;
     case LASitem::WAVEPACKET13:
     case LASitem::WAVEPACKET14:
-      if (IS_LITTLE_ENDIAN())
+      if (Endian::IS_LITTLE_ENDIAN)
         readers_raw[i] = new LASreadItemRaw_WAVEPACKET13_LE();
       else
         readers_raw[i] = new LASreadItemRaw_WAVEPACKET13_BE();
@@ -166,20 +175,35 @@ BOOL LASreadPoint::setup(U32 num_items, const LASitem* items, const LASzip* lasz
     default:
       return FALSE;
     }
+    if (items[i].size > (U32_MAX - point_size))
+    {
+      return FALSE;
+    }
     point_size += items[i].size;
   }
 
   if (dec)
   {
-    readers_compressed = new LASreadItem*[num_readers];
+    readers_compressed = new LASreadItem*[num_readers]();
     // seeks with compressed data need a seek point
     if (seek_point)
     {
       delete [] seek_point[0];
       delete [] seek_point;
+      seek_point = 0;
     }
-    seek_point = new U8*[num_items];
-    if (!seek_point) return FALSE;
+    if (layered_las14_compression)
+    {
+      if (point_size > (U32_MAX/2))
+      {
+        return FALSE;
+      }
+      if ((point_size*2) <= 22)
+      {
+        return FALSE;
+      }
+    }
+    seek_point = new U8*[num_items]();
     if (layered_las14_compression)
     {
       // because combo LAS 1.0 - 1.4 point struct has padding
@@ -303,6 +327,7 @@ BOOL LASreadPoint::init(ByteStreamIn* instream)
 {
   if (!instream) return FALSE;
   this->instream = instream;
+  stream_end = -1;
 
   U32 i;
   for (i = 0; i < num_readers; i++)
@@ -325,29 +350,41 @@ BOOL LASreadPoint::init(ByteStreamIn* instream)
   return TRUE;
 }
 
-BOOL LASreadPoint::seek(const U32 current, const U32 target)
+BOOL LASreadPoint::seek(const U64 current, const U64 target)
 {
   if (!instream->isSeekable()) return FALSE;
-  U32 delta = 0;
+  U64 delta = 0;
   if (dec)
   {
     if (point_start == 0)
     {
-      init_dec();
+      if (!init_dec())
+      {
+        if (last_error == 0)
+        {
+          last_error = new CHAR[128];
+          snprintf(last_error, 128, "cannot read chunk table of LAZ file while seeking");
+        }
+        return FALSE;
+      }
       chunk_count = 0;
     }
-    if (chunk_starts)
+    if (chunk_starts && (tabled_chunks > 0))
     {
       U32 target_chunk;
       if (chunk_totals)
       {
+        if (number_chunks == 0)
+        {
+          return FALSE;
+        }
         target_chunk = search_chunk_table(target, 0, number_chunks);
-        chunk_size = chunk_totals[target_chunk+1]-chunk_totals[target_chunk];
+        chunk_size = (U32)(chunk_totals[target_chunk+1]-chunk_totals[target_chunk]);
         delta = target - chunk_totals[target_chunk];
       }
       else
       {
-        target_chunk = target/chunk_size;
+        target_chunk = (U32)(target / chunk_size);
         delta = target%chunk_size;
       }
       if (target_chunk >= tabled_chunks)
@@ -357,17 +394,23 @@ BOOL LASreadPoint::seek(const U32 current, const U32 target)
           dec->done();
           current_chunk = (tabled_chunks-1);
           instream->seek(chunk_starts[current_chunk]);
-          init_dec();
+          if (!init_dec())
+          {
+            return FALSE;
+          }
           chunk_count = 0;
         }
-        delta += (chunk_size*(target_chunk-current_chunk) - chunk_count);
+        delta += ((U64)chunk_size*(target_chunk-current_chunk) - chunk_count);
       }
       else if (current_chunk != target_chunk || current > target)
       {
         dec->done();
         current_chunk = target_chunk;
         instream->seek(chunk_starts[current_chunk]);
-        init_dec();
+        if (!init_dec())
+        {
+          return FALSE;
+        }
         chunk_count = 0;
       }
       else
@@ -379,7 +422,15 @@ BOOL LASreadPoint::seek(const U32 current, const U32 target)
     {
       dec->done();
       instream->seek(point_start);
-      init_dec();
+      if (!init_dec())
+      {
+        if (last_error == 0)
+        {
+          last_error = new CHAR[128];
+          snprintf(last_error, 128, "cannot read chunk table of LAZ file while seeking");
+        }
+        return FALSE;
+      }
       delta = target;
     }
     else if (current < target)
@@ -388,7 +439,10 @@ BOOL LASreadPoint::seek(const U32 current, const U32 target)
     }
     while (delta)
     {
-      read(seek_point);
+      if (!read(seek_point))
+      {
+        return FALSE;
+      }
       delta--;
     }
   }
@@ -429,20 +483,61 @@ BOOL LASreadPoint::read(U8* const * point)
             }
           }
         }
-        init_dec();
+        if (!init_dec())
+        {
+          if (last_error == 0)
+          {
+            last_error = new CHAR[128];
+            snprintf(last_error, 128, "cannot read chunk table of LAZ file");
+          }
+          return FALSE;
+        }
         if (current_chunk == tabled_chunks) // no or incomplete chunk table?
         {
-          if (current_chunk == number_chunks)
+          if (current_chunk >= number_chunks)
           {
-            number_chunks += 256;
-            chunk_starts = (I64*)realloc(chunk_starts, sizeof(I64)*(number_chunks+1));
+            U64 new_number_chunks_64 = (U64)number_chunks + 256;
+            if (new_number_chunks_64 > U32_MAX)
+            {
+              new_number_chunks_64 = U32_MAX;
+            }
+            U32 new_number_chunks = (U32)new_number_chunks_64;
+
+            if ((new_number_chunks == number_chunks) ||
+                (((U64)new_number_chunks + 1) > (U64)(std::numeric_limits<size_t>::max() / sizeof(I64))))
+            {
+              if (last_error == 0)
+              {
+                last_error = new CHAR[128];
+              }
+              snprintf(last_error, 128, "cannot grow chunk start table beyond %u entries", number_chunks);
+              return FALSE;
+            }
+
+            if (!try_realloc_las(chunk_starts, sizeof(I64)*((U64)new_number_chunks+1)))
+            {
+              if (last_error == 0)
+              {
+                last_error = new CHAR[128];
+              }
+              snprintf(last_error, 128, "cannot grow chunk start table to %u entries", new_number_chunks);
+              return FALSE;
+            }
+            number_chunks = new_number_chunks;
           }
-          chunk_starts[tabled_chunks] = point_start; // needs fixing
+          chunk_starts[tabled_chunks] = point_start;
           tabled_chunks++;
         }
         else if (chunk_totals) // variable sized chunks?
         {
-          chunk_size = chunk_totals[current_chunk+1]-chunk_totals[current_chunk];
+          if (((U64)current_chunk + 1) <= (U64)number_chunks)
+          {
+            chunk_size = (U32)(chunk_totals[current_chunk+1]-chunk_totals[current_chunk]);
+          }
+          else
+          {
+            chunk_size = 0;
+          }
         }
         chunk_count = 0;
       }
@@ -473,9 +568,27 @@ BOOL LASreadPoint::read(U8* const * point)
           {
             ((LASreadItemCompressed*)(readers_compressed[i]))->chunk_sizes();
           }
+          // the layers of all items must fit between here and the end of the chunk
+          U64 layer_bytes = 0;
           for (i = 0; i < num_readers; i++)
           {
-            ((LASreadItemCompressed*)(readers_compressed[i]))->init(point[i], context);
+            layer_bytes += ((LASreadItemCompressed*)(readers_compressed[i]))->chunk_bytes();
+          }
+          I64 chunk_end = get_chunk_end();
+          if (chunk_end != -1)
+          {
+            I64 here = instream->tell();
+            if ((chunk_end < here) || (layer_bytes > (U64)(chunk_end - here)))
+            {
+              throw 4711;
+            }
+          }
+          for (i = 0; i < num_readers; i++)
+          {
+            if (!((LASreadItemCompressed*)(readers_compressed[i]))->init(point[i], context))
+            {
+              throw 4711;
+            }
           }
           if (DEBUG_OUTPUT_NUM_BYTES_DETAILS) fprintf(stderr, "\n");
         }
@@ -508,17 +621,17 @@ BOOL LASreadPoint::read(U8* const * point)
       // end-of-file
       if (dec)
       {
-        sprintf(last_error, "end-of-file during chunk with index %u", current_chunk);
+        snprintf(last_error, 128, "end-of-file during chunk with index %u", current_chunk);
       }
       else
       {
-        sprintf(last_error, "end-of-file");
+        snprintf(last_error, 128, "end-of-file");
       }
     }
     else
     {
       // decompression error
-      sprintf(last_error, "chunk with index %u of %u is corrupt", current_chunk, tabled_chunks);
+      snprintf(last_error, 128, "chunk with index %u of %u is corrupt", current_chunk, tabled_chunks);
       // if we know where the next chunk starts ...
       if ((current_chunk+1) < tabled_chunks)
       {
@@ -528,6 +641,12 @@ BOOL LASreadPoint::read(U8* const * point)
         chunk_count = chunk_size;
       }
     }
+    return FALSE;
+  }
+  catch (const std::exception& e)
+  {
+    if (last_error == 0) last_error = new CHAR[128];
+    snprintf(last_error, 128, "chunk with index %u is corrupt or requests excessive memory: %s", current_chunk, e.what());
     return FALSE;
   }
   return TRUE;
@@ -550,7 +669,7 @@ BOOL LASreadPoint::check_end()
           // create error string
           if (last_error == 0) last_error = new CHAR[128];
           // report error
-          sprintf(last_error, "chunk with index %u of %u is corrupt", current_chunk, tabled_chunks);
+          snprintf(last_error, 128, "chunk with index %u of %u is corrupt", current_chunk, tabled_chunks);
           return FALSE;
         }
       }
@@ -576,13 +695,44 @@ BOOL LASreadPoint::init_dec()
       return FALSE;
     }
     current_chunk = 0;
-    if (chunk_totals) chunk_size = chunk_totals[1];
+    if (chunk_totals)
+    {
+      chunk_size = (number_chunks > 0) ? (U32)chunk_totals[1] : 0;
+    }
   }
 
   point_start = instream->tell();
   readers = 0;
 
   return TRUE;
+}
+
+I64 LASreadPoint::get_chunk_end()
+{
+  // determine the end of the stream once (only possible if the stream is seekable)
+  if ((stream_end == -1) && instream->isSeekable())
+  {
+    I64 here = instream->tell();
+    if (instream->seekEnd())
+    {
+      stream_end = instream->tell();
+    }
+    if (!instream->seek(here))
+    {
+      throw 4711;
+    }
+  }
+  // if the chunk table knows where the next chunk starts, the current chunk ends there
+  I64 chunk_end = stream_end;
+  if (chunk_starts && (((U64)current_chunk + 1) < tabled_chunks))
+  {
+    if ((chunk_end == -1) || (chunk_starts[current_chunk + 1] < chunk_end))
+    {
+      chunk_end = chunk_starts[current_chunk + 1];
+    }
+  }
+  // -1 if unknown (stream not seekable and no chunk table)
+  return chunk_end;
 }
 
 BOOL LASreadPoint::read_chunk_table()
@@ -606,14 +756,15 @@ BOOL LASreadPoint::read_chunk_table()
       // create error string
       if (last_error == 0) last_error = new CHAR[128];
       // report error
-      sprintf(last_error, "compressor was interrupted before writing adaptive chunk table of LAZ file");
+      snprintf(last_error, 128, "compressor was interrupted before writing adaptive chunk table of LAZ file");
       return FALSE;
     }
     // otherwise we build the chunk table as we read the file
     number_chunks = 256;
-    chunk_starts = (I64*)malloc(sizeof(I64)*(number_chunks+1));
+    chunk_starts = (I64*)malloc_las(sizeof(I64) * (number_chunks + 1));
     if (chunk_starts == 0)
     {
+      number_chunks = U32_MAX;
       return FALSE;
     }
     chunk_starts[0] = chunks_start;
@@ -621,7 +772,7 @@ BOOL LASreadPoint::read_chunk_table()
     // create warning string
     if (last_warning == 0) last_warning = new CHAR[128];
     // report warning
-    sprintf(last_warning, "compressor was interrupted before writing chunk table of LAZ file");
+    snprintf(last_warning, 128, "compressor was interrupted before writing chunk table of LAZ file");
     return TRUE;
   }
 
@@ -655,9 +806,17 @@ BOOL LASreadPoint::read_chunk_table()
   // read the chunk table
   try
   {
+    // seek to where the chunk table
     instream->seek(chunk_table_start_position);
+    // fail if we did not manage to seek there
+    I64 where_are_we_now = instream->tell();
+    if (where_are_we_now != chunk_table_start_position)
+    {
+      throw 1;
+    }
     U32 version;
     instream->get32bitsLE((U8*)&version);
+    // fail if the version is wrong
     if (version != 0)
     {
       throw 1;
@@ -667,16 +826,30 @@ BOOL LASreadPoint::read_chunk_table()
     chunk_totals = 0;
     if (chunk_starts) free(chunk_starts);
     chunk_starts = 0;
+    if (((U64)number_chunks + 1) > (U64)(std::numeric_limits<size_t>::max() / sizeof(I64)))
+    {
+      throw 1;
+    }
+    // every chunk occupies at least 20 bytes (e.g. a LAS Point Format 0) between the chunk start and the chunk table
+    if (((I64)number_chunks * 20) > (chunk_table_start_position - chunks_start))
+    {
+      LASMessage(LAS_WARNING, "chunk table declares %u chunks, which does not fit the file size. ignore chunk table as corrupt.", number_chunks);
+      throw 1;
+    }
+    if (number_chunks > 100000000)
+    {
+      LASMessage(LAS_WARNING, "chunk table declares %u chunks, which is implausibly many", number_chunks);
+    }
     if (chunk_size == U32_MAX)
     {
-      chunk_totals = new U32[number_chunks+1];
+      chunk_totals = new U64[(U64)number_chunks+1];
       if (chunk_totals == 0)
       {
         throw 1;
       }
       chunk_totals[0] = 0;
     }
-    chunk_starts = (I64*)malloc(sizeof(I64)*(number_chunks+1));
+    chunk_starts = (I64*)malloc_las(sizeof(I64) * ((U64)number_chunks + 1));
     if (chunk_starts == 0)
     {
       throw 1;
@@ -685,13 +858,13 @@ BOOL LASreadPoint::read_chunk_table()
     tabled_chunks = 1;
     if (number_chunks > 0)
     {
-      U32 i;
+      U64 i;
       dec->init(instream);
       IntegerCompressor ic(dec, 32, 2);
       ic.initDecompressor();
       for (i = 1; i <= number_chunks; i++)
       {
-        if (chunk_size == U32_MAX) chunk_totals[i] = ic.decompress((i>1 ? chunk_totals[i-1] : 0), 0);
+        if (chunk_size == U32_MAX) chunk_totals[i] = ic.decompress((i>1 ? (U32)chunk_totals[i-1] : 0), 0);
         chunk_starts[i] = ic.decompress((i>1 ? (U32)(chunk_starts[i-1]) : 0), 1);
         tabled_chunks++;
       }
@@ -705,6 +878,11 @@ BOOL LASreadPoint::read_chunk_table()
           throw 1;
         }
       }
+      // the last chunk has to end before the chunk table starts
+      if (chunk_starts[number_chunks] > chunk_table_start_position)
+      {
+        throw 1;
+      }
     }
   }
   catch (...)
@@ -717,14 +895,16 @@ BOOL LASreadPoint::read_chunk_table()
     {
       return FALSE;
     }
-    // did we not even read the number of chunks
-    if (number_chunks == U32_MAX)
+    // did we not even read the number of chunks or fail to allocate the chunk starts
+    if ((number_chunks == U32_MAX) || (chunk_starts == 0))
     {
-      // then compressor was interrupted before getting a chance to write the chunk table
+      // then build the chunk table as we read the file
+      // the compressor might have been interrupted before getting a chance to write the chunk table
       number_chunks = 256;
-      chunk_starts = (I64*)malloc(sizeof(I64)*(number_chunks+1));
+      chunk_starts = (I64*)malloc_las(sizeof(I64) * ((U64)number_chunks + 1));
       if (chunk_starts == 0)
       {
+        number_chunks = U32_MAX;
         return FALSE;
       }
       chunk_starts[0] = chunks_start;
@@ -751,21 +931,17 @@ BOOL LASreadPoint::read_chunk_table()
       // report warning
       if (last_position == chunk_table_start_position)
       {
-        sprintf(last_warning, "chunk table is missing. improper use of LAZ compressor?");
+        snprintf(last_warning, 128, "chunk table is missing. improper use of LAZ compressor?");
       }
       else
       {
-#ifdef _WIN32
-        sprintf(last_warning, "chunk table and %I64d bytes are missing. LAZ file truncated during copy or transfer?", chunk_table_start_position - last_position);
-#else
-        sprintf(last_warning, "chunk table and %lld bytes are missing. LAZ file truncated during copy or transfer?", chunk_table_start_position - last_position);
-#endif
+        snprintf(last_warning, 128, "chunk table and %lld bytes are missing. LAZ file truncated during copy or transfer?", chunk_table_start_position - last_position);
       }
     }
     else
     {
       // report warning
-      sprintf(last_warning, "corrupt chunk table");
+      snprintf(last_warning, 128, "corrupt chunk table");
     }
   }
   if (!instream->seek(chunks_start))
@@ -775,7 +951,7 @@ BOOL LASreadPoint::read_chunk_table()
   return TRUE;
 }
 
-U32 LASreadPoint::search_chunk_table(const U32 index, const U32 lower, const U32 upper)
+U32 LASreadPoint::search_chunk_table(const U64 index, const U32 lower, const U32 upper)
 {
   if (lower + 1 == upper) return lower;
   U32 mid = (lower+upper)/2;

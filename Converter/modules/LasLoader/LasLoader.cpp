@@ -5,6 +5,8 @@
 
 #include <mutex>
 
+using namespace std; // laszip_api.h used to bring this in
+
 static bool recomputeBounds = false;
 static mutex boundsMutex;
 static unordered_map<string, pair<Vector3, Vector3>> boundsCache;

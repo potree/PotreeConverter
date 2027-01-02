@@ -9,14 +9,14 @@
 
   PROGRAMMERS:
 
-    martin.isenburg@rapidlasso.com  -  http://rapidlasso.com
+    info@rapidlasso.de  -  https://rapidlasso.de
 
   COPYRIGHT:
 
-    (c) 2007-2017, martin isenburg, rapidlasso - fast tools to catch reality
+    (c) 2007-2022, rapidlasso GmbH - fast tools to catch reality
 
     This is free software; you can redistribute and/or modify it under the
-    terms of the GNU Lesser General Licence as published by the Free Software
+    terms of the Apache Public License 2.0 published by the Apache Software
     Foundation. See the COPYING file for more information.
 
     This software is distributed WITHOUT ANY WARRANTY and without even the
@@ -24,6 +24,7 @@
   
   CHANGE HISTORY:
   
+    23 September 2020 -- rare fix for bit-corrupted LAZ files where chunk table is zeroed
     28 August 2017 -- moving 'context' from global development hack to interface  
     18 July 2017 -- bug fix for spatial-indexed reading of native compressed LAS 1.4 
     19 April 2017 -- support for selective decompression for new LAS 1.4 points 
@@ -52,7 +53,7 @@
 class LASreadItem;
 class ArithmeticDecoder;
 
-class LASreadPoint
+class LASLIB_DLL LASreadPoint
 {
 public:
   LASreadPoint(U32 decompress_selective=LASZIP_DECOMPRESS_SELECTIVE_ALL);
@@ -62,7 +63,7 @@ public:
   BOOL setup(const U32 num_items, const LASitem* items, const LASzip* laszip=0);
 
   BOOL init(ByteStreamIn* instream);
-  BOOL seek(const U32 current, const U32 target);
+  BOOL seek(const U64 current, const U64 target);
   BOOL read(U8* const * point);
   BOOL check_end();
   BOOL done();
@@ -80,15 +81,17 @@ private:
   BOOL layered_las14_compression;
   // used for chunking
   U32 chunk_size;
-  U32 chunk_count;
+  U64 chunk_count;
   U32 current_chunk;
   U32 number_chunks;
   U32 tabled_chunks;
   I64* chunk_starts;
-  U32* chunk_totals;
+  U64* chunk_totals;
+  I64 stream_end;
   BOOL init_dec();
   BOOL read_chunk_table();
-  U32 search_chunk_table(const U32 index, const U32 lower, const U32 upper);
+  I64 get_chunk_end();
+  U32 search_chunk_table(const U64 index, const U32 lower, const U32 upper);
   // used for selective decompression (new LAS 1.4 point types only)
   U32 decompress_selective;
   // used for seeking

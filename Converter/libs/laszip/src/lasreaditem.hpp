@@ -9,14 +9,14 @@
 
   PROGRAMMERS:
 
-    martin.isenburg@rapidlasso.com  -  http://rapidlasso.com
+    info@rapidlasso.de  -  https://rapidlasso.de
 
   COPYRIGHT:
 
-    (c) 2007-2017, martin isenburg, rapidlasso - fast tools to catch reality
+    (c) 2007-2022, rapidlasso GmbH - fast tools to catch reality
 
     This is free software; you can redistribute and/or modify it under the
-    terms of the GNU Lesser General Licence as published by the Free Software
+    terms of the Apache Public License 2.0 published by the Apache Software
     Foundation. See the COPYING file for more information.
 
     This software is distributed WITHOUT ANY WARRANTY and without even the
@@ -69,6 +69,7 @@ class LASreadItemCompressed : public LASreadItem
 public:
   virtual BOOL chunk_sizes() { return FALSE; };
   virtual BOOL init(const U8* item, U32& context)=0;
+  virtual U64 chunk_bytes() const { return 0; };
 
   virtual ~LASreadItemCompressed(){};
 };
