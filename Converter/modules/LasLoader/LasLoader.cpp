@@ -2,6 +2,7 @@
 #include "LasLoader/LasLoader.h"
 
 #include "laszip/laszip_api.h"
+#include "logger.h"
 
 #include <mutex>
 
@@ -111,6 +112,14 @@ LasTypeInfo lasTypeInfo(int typeID) {
 }
 
 
+// Ends the conversion when LASzip refuses the file. This is the first time the
+// file is opened, so the readers in the chunker threads only see files that pass.
+static void refuseFile(const string& path, const string& reason) {
+	logger::ERROR("could not read the LAS/LAZ file: " + reason + "\nfile: " + path);
+
+	exit(123);
+}
+
 LasHeader loadLasHeader(string path) {
 	laszip_POINTER laszip_reader;
 	laszip_header* header;
@@ -121,8 +130,18 @@ LasHeader loadLasHeader(string path) {
 
 	laszip_create(&laszip_reader);
 	laszip_request_compatibility_mode(laszip_reader, request_reader);
-	laszip_open_reader(laszip_reader, path.c_str(), &is_compressed);
+	if (laszip_open_reader(laszip_reader, path.c_str(), &is_compressed)) {
+		laszip_CHAR* error = nullptr;
+		laszip_get_error(laszip_reader, &error);
+		refuseFile(path, error ? error : "unknown error");
+	}
 	laszip_get_header_pointer(laszip_reader, &header);
+
+	// reads the chunk table: without a usable one, no thread could find its points
+	bool hasPoints = header->number_of_point_records > 0 || header->extended_number_of_point_records > 0;
+	if (hasPoints && laszip_seek_point(laszip_reader, 0)) {
+		refuseFile(path, "its chunk table is missing or damaged, the file may be incomplete");
+	}
 
 	LasHeader result;
 
